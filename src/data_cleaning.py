@@ -1,13 +1,10 @@
 
 import pandas as pd
-import os
-
-from data_loader import load_data
 
 
 def clean_data(df):
+    """Clean and validate customer churn data."""
 
-    # Create a copy of original dataset
     df = df.copy()
 
     # Remove unnecessary spaces
@@ -38,34 +35,22 @@ if __name__ == "__main__":
 
     file_path = "data/raw/Telco-Customer-Churn.csv"
 
-    # Load original dataset
-    df = load_data(file_path)
+    df = pd.read_csv(file_path)
 
-    # Clean dataset
     cleaned_df = clean_data(df)
 
-    # Create processed directory
+    print("Original Shape:", df.shape)
+    print("Cleaned Shape:", cleaned_df.shape)
+    print("Missing Values:", cleaned_df.isnull().sum().sum())
+    print("Duplicate Records:", cleaned_df.duplicated().sum())
+
+    import os
+
     os.makedirs("data/processed", exist_ok=True)
 
-    # Save cleaned dataset
-    output_path = "data/processed/cleaned_telco_churn.csv"
+    cleaned_df.to_csv(
+        "data/processed/cleaned_telco_churn.csv",
+        index=False
+    )
 
-    cleaned_df.to_csv(output_path, index=False)
-
-    print("\n========== DATA CLEANING SUMMARY ==========")
-
-    print("Original Dataset Shape:", df.shape)
-
-    print("Cleaned Dataset Shape:", cleaned_df.shape)
-
-    print("\nTotalCharges Data Type:")
-    print(cleaned_df["TotalCharges"].dtype)
-
-    print("\nMissing Values After Cleaning:")
-    print(cleaned_df.isnull().sum())
-
-    print("\nDuplicate Records After Cleaning:")
-    print(cleaned_df.duplicated().sum())
-
-    print("\nCleaned Dataset Saved Successfully!")
-    print("File Location:", output_path)
+    print("Cleaned dataset saved successfully!")

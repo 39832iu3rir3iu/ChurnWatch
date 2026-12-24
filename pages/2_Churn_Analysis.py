@@ -4,6 +4,7 @@ import pandas as pd
 import plotly.express as px
 
 from src.database import load_customers
+from src.data_loader import load_data as load_cleaned_data
 
 
 st.set_page_config(
@@ -16,10 +17,9 @@ st.set_page_config(
 # =====================================
 # LOAD DATA
 # =====================================
-
 @st.cache_data(ttl=300)
 def load_data():
-    return load_customers()
+    return load_cleaned_data(source="mysql")
 
 
 try:
