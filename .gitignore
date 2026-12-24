@@ -2,3 +2,33 @@
 .venv/
 __pycache__/
 *.pyc
+
+# Virtual Environment
+.venv/
+venv/
+env/
+
+# Python Cache
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Environment Variables
+.env
+.env.*
+!.env.example
+
+# Streamlit Secrets
+.streamlit/secrets.toml
+
+# IDE Files
+.vscode/
+.idea/
+
+# System Files
+.DS_Store
+Thumbs.db
+
+# Temporary Files
+*.log
+*.tmp

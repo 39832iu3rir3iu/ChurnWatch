@@ -1,42 +1,45 @@
 # ChurnWatch – Customer Churn Intelligence
 
-A Python-based customer churn analytics platform designed to help businesses understand customer behaviour, identify churn patterns, and explore retention opportunities.
+**ChurnWatch** is a Python-based customer churn analytics platform that helps businesses understand customer behaviour, analyze churn patterns, identify high-risk customer segments, and explore data-driven retention opportunities.
+
+Built with Python, Streamlit, MySQL, and interactive data visualization libraries, the platform transforms customer data into meaningful business insights through an interactive dashboard.
 
 ## Project Overview
 
-ChurnWatch is an interactive analytics dashboard built using Python, Streamlit, MySQL and data visualization libraries. It analyzes customer information and presents actionable business insights through interactive reports.
+Customer churn is a major challenge for subscription-based businesses. ChurnWatch aims to make customer data easier to understand by providing interactive analysis of customer demographics, services, billing patterns, and churn behaviour.
+
+The platform allows users to explore customer-level information, identify patterns associated with churn, and generate insights that can support better business decisions.
 
 ## Key Features
 
-- Customer Overview Dashboard
-- Exploratory Data Analysis
-- Customer Churn Analysis
-- Customer Segmentation
-- Business Insights and PDF Reports
-- Advanced Analytics
-- Data Quality Analysis
-- Individual Customer Profiles
-- Rule-Based Customer Risk Assessment
-- Customer Churn Factor Analysis
-- SQL-Based Business Analysis
+- **Customer Overview Dashboard** – View overall customer statistics and key performance indicators.
+- **Churn Analysis** – Explore churn distribution and customer behaviour patterns.
+- **Customer Segmentation** – Analyze customers across different categories and groups.
+- **Business Insights** – Discover business trends and generate PDF reports.
+- **Data Quality Analysis** – Examine missing values, duplicates, and data consistency.
+- **Customer Profiles** – Search and explore individual customer information.
+- **Rule-Based Risk Assessment** – Assess customer risk using predefined business rules.
+- **Churn Factor Analysis** – Compare churn rates across customer attributes.
+- **Interactive Visualizations** – Explore data through interactive charts and filters.
+- **SQL-Based Analysis** – Support structured customer data analysis using SQL, where configured.
 
 ## Technology Stack
 
-- Python
-- Streamlit
-- MySQL
-- Pandas
-- NumPy
-- Plotly
-- Matplotlib
-- Seaborn
-- SQL
-- Git and GitHub
+| Category | Technologies |
+|---|---|
+| Programming Language | Python |
+| Dashboard Framework | Streamlit |
+| Database | MySQL |
+| Data Analysis | Pandas, NumPy |
+| Visualization | Plotly, Matplotlib, Seaborn |
+| Query Language | SQL |
+| Development Tools | VS Code, Git, GitHub |
 
 ## Project Structure
 
 ```text
 ChurnWatch/
+│
 ├── app.py
 ├── pages/
 ├── src/
@@ -48,64 +51,79 @@ ChurnWatch/
 ├── dashboard/
 ├── reports/
 ├── requirements.txt
-└── README.md
+├── README.md
+└── .gitignore
 ```
 
-## Installation
+*Note: This represents the intended project organization. Update it to match the folders and files actually present in the repository.*
 
-1. Clone the repository:
+## Installation and Setup
+
+### 1. Clone the Repository
 
 ```bash
 git clone YOUR_REPOSITORY_URL
 ```
 
-2. Navigate to the project directory:
+### 2. Navigate to the Project Directory
 
 ```bash
 cd ChurnWatch
 ```
 
-3. Create a virtual environment:
+### 3. Create a Virtual Environment
 
 ```bash
 python -m venv .venv
 ```
 
-4. Activate the environment on Windows:
+### 4. Activate the Environment (Windows)
 
 ```powershell
 .venv\Scripts\activate
 ```
 
-5. Install dependencies:
+### 5. Install Dependencies
 
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
-6. Configure your MySQL database credentials in a local `.env` file.
+### 6. Configure the Database
 
-7. Run the application:
+- Ensure MySQL is installed and running.
+- Create the required database.
+- Configure database credentials using a local `.env` file.
+- Keep credentials private and never commit `.env` to GitHub.
+
+### 7. Run the Application
 
 ```bash
 streamlit run app.py
 ```
 
+The application will open in your browser.
+
 ## Current Limitations
 
-- Machine learning model evaluation and prediction are still under development.
-- Customer risk assessment currently uses rule-based logic.
-- Historical customer metrics should not be interpreted as guaranteed future outcomes.
+- Machine learning model training and evaluation are not yet fully implemented.
+- Customer risk assessment currently relies on rule-based logic rather than a trained machine learning model.
+- Churn factor analysis identifies historical patterns and should not be interpreted as proof of causation.
+- Historical customer metrics do not guarantee future customer behaviour.
 
 ## Future Enhancements
 
-- Complete ML-based churn prediction.
-- Model explainability and feature importance.
-- Automated customer retention recommendations.
-- Improved dashboard reporting.
+- Implement and evaluate machine learning models for churn prediction.
+- Add model explainability and feature importance analysis.
+- Develop more advanced customer retention recommendations.
+- Improve reporting and dashboard customization.
+- Explore deployment options for wider accessibility.
 
 ## Author
 
-Himanshu Kumar
-
+**Himanshu Kumar**  
 B.Tech – Computer Science and Engineering
+
+---
+
+*ChurnWatch is a portfolio project focused on applying Python, SQL, data analysis, and visualization techniques to a real-world business problem.*
