@@ -3,6 +3,7 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 from src.data_loader import load_data as load_cleaned_data
+from src.report_generator import generate_business_report
 
 
 # =====================================
@@ -512,26 +513,27 @@ st.write(
     """
 )
 
-
 # =====================================
 # DOWNLOAD BUSINESS REPORT
 # =====================================
 
 st.divider()
 
-st.subheader("Download Business Analysis")
+st.subheader("Download Business Report")
 
-csv_data = risk_df.to_csv(
-    index=False
-).encode("utf-8")
+try:
+    pdf_data = generate_business_report(filtered_df)
 
-st.download_button(
-    label="Download Business Insights CSV",
-    data=csv_data,
-    file_name="churnwatch_business_insights.csv",
-    mime="text/csv"
-)
+    st.download_button(
+        label="Download Business Report (PDF)",
+        data=pdf_data,
+        file_name="ChurnWatch_Business_Report.pdf",
+        mime="application/pdf",
+        key="download_business_pdf"
+    )
 
+except Exception as error:
+    st.error(f"Report generation failed: {error}")
 
 # =====================================
 # FOOTER
@@ -543,3 +545,20 @@ st.caption(
     "ChurnWatch | Business Intelligence | "
     "Python, MySQL, Pandas, Plotly and Streamlit"
 )
+
+from src.report_generator import generate_business_report
+
+st.subheader("Download Business Report")
+
+try:
+    pdf_data = generate_business_report(df)
+
+    st.download_button(
+        label="Download Business Report (PDF)",
+        data=pdf_data,
+        file_name="ChurnWatch_Business_Report.pdf",
+        mime="application/pdf"
+    )
+
+except Exception as e:
+    st.error(f"Report generation failed: {e}")

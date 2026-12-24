@@ -1,176 +1,183 @@
 
-import pandas as pd
-import matplotlib.pyplot as plt
-import seaborn as sns
-import os
+import streamlit as st
+import plotly.express as px
 
-
-# Load cleaned dataset
-df = pd.read_csv("data/processed/cleaned_telco_churn.csv")
-
-# Create output directory
-os.makedirs("reports/figures", exist_ok=True)
-
-sns.set_theme(style="whitegrid")
-
-
-print("\n========== ADVANCED CHURN ANALYSIS ==========")
-
-
-# 1. Overall Churn Rate
-churn_rate = (df["Churn"] == "Yes").mean() * 100
-
-print("\n1. Overall Churn Rate:")
-print(f"{churn_rate:.2f}%")
-
-
-# 2. Contract-wise Churn Rate
-contract_analysis = pd.crosstab(
-    df["Contract"],
-    df["Churn"],
-    normalize="index"
-) * 100
-
-print("\n2. Contract-wise Churn Rate:")
-print(contract_analysis)
-
-contract_analysis["Yes"].plot(
-    kind="bar",
-    figsize=(8, 5),
-    title="Churn Rate by Contract Type"
-)
-
-plt.ylabel("Churn Rate (%)")
-plt.xlabel("Contract Type")
-plt.xticks(rotation=15)
-plt.tight_layout()
-plt.savefig("reports/figures/contract_churn_rate.png")
-plt.show()
-
-
-# 3. Senior Citizen Churn Analysis
-senior_analysis = pd.crosstab(
-    df["SeniorCitizen"],
-    df["Churn"],
-    normalize="index"
-) * 100
-
-print("\n3. Senior Citizen Churn Rate:")
-print(senior_analysis)
-
-senior_analysis["Yes"].plot(
-    kind="bar",
-    figsize=(7, 5),
-    title="Churn Rate: Senior vs Non-Senior"
-)
-
-plt.ylabel("Churn Rate (%)")
-plt.xlabel("Senior Citizen (0 = No, 1 = Yes)")
-plt.xticks(rotation=0)
-plt.tight_layout()
-plt.savefig("reports/figures/senior_citizen_churn.png")
-plt.show()
-
-
-# 4. Dependents vs Churn
-dependents_analysis = pd.crosstab(
-    df["Dependents"],
-    df["Churn"],
-    normalize="index"
-) * 100
-
-print("\n4. Dependents-wise Churn Rate:")
-print(dependents_analysis)
-
-dependents_analysis["Yes"].plot(
-    kind="bar",
-    figsize=(7, 5),
-    title="Churn Rate by Dependents"
-)
-
-plt.ylabel("Churn Rate (%)")
-plt.xlabel("Has Dependents")
-plt.xticks(rotation=0)
-plt.tight_layout()
-plt.savefig("reports/figures/dependents_churn.png")
-plt.show()
-
-
-# 5. Internet Service Churn Analysis
-internet_analysis = pd.crosstab(
-    df["InternetService"],
-    df["Churn"],
-    normalize="index"
-) * 100
-
-print("\n5. Internet Service Churn Rate:")
-print(internet_analysis)
-
-internet_analysis["Yes"].plot(
-    kind="bar",
-    figsize=(8, 5),
-    title="Churn Rate by Internet Service"
-)
-
-plt.ylabel("Churn Rate (%)")
-plt.xlabel("Internet Service")
-plt.xticks(rotation=0)
-plt.tight_layout()
-plt.savefig("reports/figures/internet_churn_rate.png")
-plt.show()
-
-
-# 6. Monthly Revenue Risk Estimation
-churned_customers = df[df["Churn"] == "Yes"]
-
-estimated_monthly_revenue_risk = (
-    churned_customers["MonthlyCharges"].sum()
-)
-
-print("\n6. Monthly Revenue Risk:")
-print(
-    f"Estimated monthly revenue at risk: "
-    f"${estimated_monthly_revenue_risk:,.2f}"
-)
-
-print(
-    "Number of churned customers:",
-    len(churned_customers)
-)
-
-print(
-    "Average monthly charges of churned customers:",
-    round(churned_customers["MonthlyCharges"].mean(), 2)
+from src.data_loader import load_data
+from src.advanced_analysis import (
+    calculate_retention_analysis,
+    calculate_customer_lifetime_value,
+    calculate_churn_risk_score,
+    calculate_revenue_exposure
 )
 
 
-# 7. Churn Rate by Payment Method
-payment_analysis = pd.crosstab(
-    df["PaymentMethod"],
-    df["Churn"],
-    normalize="index"
-) * 100
-
-print("\n7. Payment Method Churn Rate:")
-print(payment_analysis)
-
-
-# 8. Business Summary
-print("\n========== BUSINESS SUMMARY ==========")
-
-print(
-    "Highest churn contract:",
-    contract_analysis["Yes"].idxmax()
+st.set_page_config(
+    page_title="Advanced Analytics | ChurnWatch",
+    page_icon="📊",
+    layout="wide"
 )
 
-print(
-    "Highest churn internet service:",
-    internet_analysis["Yes"].idxmax()
+
+st.title("Advanced Customer Analytics")
+
+st.write(
+    "Explore customer retention, historical value, "
+    "rule-based churn risk and revenue exposure."
 )
 
-print(
-    "Highest churn payment method:",
-    payment_analysis["Yes"].idxmax()
+st.divider()
+
+
+# Load data
+@st.cache_data(ttl=300)
+def get_data():
+    return load_data(source="mysql")
+
+
+try:
+    df = get_data()
+
+    if df.empty:
+        st.warning("No customer data available.")
+        st.stop()
+
+except Exception as error:
+    st.error(f"Unable to load customer data: {error}")
+    st.stop()
+
+
+# Retention Analysis
+retention = calculate_retention_analysis(df)
+
+st.subheader("Customer Retention Analysis")
+
+c1, c2, c3 = st.columns(3)
+
+c1.metric(
+    "Total Customers",
+    f"{retention['total_customers']:,}"
 )
 
-print("\nAdvanced Analysis Completed Successfully!")
+c2.metric(
+    "Retained Customers",
+    f"{retention['retained_customers']:,}"
+)
+
+c3.metric(
+    "Retention Rate",
+    f"{retention['retention_rate']:.2f}%"
+)
+
+
+# CLV
+st.divider()
+
+st.subheader("Historical Customer Value")
+
+clv = calculate_customer_lifetime_value(df)
+
+st.metric(
+    "Average Historical Value Proxy",
+    f"${clv:,.2f}"
+)
+
+st.caption(
+    "Calculated as Monthly Charges × Tenure. "
+    "This is a historical estimate, not predicted future value."
+)
+
+
+# Revenue Exposure
+st.divider()
+
+st.subheader("Revenue Exposure Analysis")
+
+exposure = calculate_revenue_exposure(df)
+
+c1, c2, c3 = st.columns(3)
+
+c1.metric(
+    "Churned Customers",
+    f"{exposure['churned_customers']:,}"
+)
+
+c2.metric(
+    "Historical Monthly Charges",
+    f"${exposure['monthly_charges_exposure']:,.2f}"
+)
+
+c3.metric(
+    "Average Monthly Charges",
+    f"${exposure['average_monthly_charges']:,.2f}"
+)
+
+
+# Risk Analysis
+st.divider()
+
+st.subheader("Customer Churn Risk Analysis")
+
+risk_df = calculate_churn_risk_score(df)
+
+risk_counts = (
+    risk_df["Risk_Category"]
+    .value_counts()
+    .reindex(["Low", "Medium", "High"], fill_value=0)
+    .reset_index()
+)
+
+risk_counts.columns = ["Risk Category", "Customers"]
+
+fig = px.bar(
+    risk_counts,
+    x="Risk Category",
+    y="Customers",
+    color="Risk Category",
+    text_auto=True,
+    title="Customer Distribution by Risk Category"
+)
+
+st.plotly_chart(
+    fig,
+    use_container_width=True
+)
+
+
+# Customer Risk Table
+st.subheader("Customer Risk Details")
+
+st.dataframe(
+    risk_df[
+        [
+            "customerID",
+            "Contract",
+            "tenure",
+            "MonthlyCharges",
+            "Risk_Score",
+            "Risk_Category"
+        ]
+    ].sort_values(
+        by="Risk_Score",
+        ascending=False
+    ),
+    use_container_width=True,
+    hide_index=True
+)
+
+
+# Download
+csv_data = risk_df.to_csv(index=False).encode("utf-8")
+
+st.download_button(
+    "Download Customer Risk Analysis",
+    data=csv_data,
+    file_name="ChurnWatch_Customer_Risk.csv",
+    mime="text/csv"
+)
+
+
+st.divider()
+
+st.caption(
+    "ChurnWatch | Advanced Customer Analytics"
+)
