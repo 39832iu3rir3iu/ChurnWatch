@@ -60,6 +60,167 @@ risk_analysis = risk_analysis.sort_values(
     "Churn_Rate", ascending=False
 )
 
+# ==========================================
+# CUSTOMER RISK CLASSIFICATION
+# ==========================================
+
+def classify_risk(churn_rate):
+    if churn_rate >= 50:
+        return "High Risk"
+    elif churn_rate >= 25:
+        return "Medium Risk"
+    else:
+        return "Low Risk"
+
+
+risk_analysis["Risk_Category"] = (
+    risk_analysis["Churn_Rate"].apply(classify_risk)
+)
+
+st.divider()
+
+st.header("🚦 Customer Risk Classification")
+
+st.markdown(
+    "Classify customer segments based on their observed "
+    "churn rates to identify retention priorities."
+)
+
+risk_counts = (
+    risk_analysis["Risk_Category"]
+    .value_counts()
+    .reindex(
+        ["High Risk", "Medium Risk", "Low Risk"],
+        fill_value=0
+    )
+)
+
+col1, col2, col3 = st.columns(3)
+
+col1.metric("🔴 High Risk Segments", int(risk_counts["High Risk"]))
+col2.metric("🟠 Medium Risk Segments", int(risk_counts["Medium Risk"]))
+col3.metric("🟢 Low Risk Segments", int(risk_counts["Low Risk"]))
+
+risk_chart_data = risk_counts.reset_index()
+risk_chart_data.columns = ["Risk Category", "Number of Segments"]
+
+fig_classification = px.bar(
+    risk_chart_data,
+    x="Risk Category",
+    y="Number of Segments",
+    color="Risk Category",
+    text="Number of Segments",
+    title="Customer Segments by Risk Category",
+    color_discrete_map={
+        "High Risk": "#F87171",
+        "Medium Risk": "#FBBF24",
+        "Low Risk": "#34D399"
+    }
+)
+
+st.plotly_chart(
+    fig_classification,
+    use_container_width=True
+)
+
+st.subheader("Risk Classification Details")
+
+st.dataframe(
+    risk_analysis[
+        [
+            "Contract",
+            "InternetService",
+            "Total_Customers",
+            "Churned_Customers",
+            "Churn_Rate",
+            "Risk_Category",
+            "Monthly_Charges_at_Risk"
+        ]
+    ],
+    use_container_width=True,
+    hide_index=True
+)
+
+st.caption(
+    "Risk thresholds: High ≥ 50%, Medium ≥ 25% and < 50%, "
+    "Low < 25%. These are analytical thresholds, not "
+    "machine-learning predictions."
+)
+
+# ==========================================
+# RETENTION OPPORTUNITY ANALYSIS
+# ==========================================
+
+st.divider()
+
+st.header("💰 Retention Opportunity Analysis")
+
+st.markdown(
+    "Identify customer segments with the highest "
+    "monthly charges associated with churned customers."
+)
+
+retention_analysis = risk_analysis.copy()
+
+retention_analysis = retention_analysis.sort_values(
+    "Monthly_Charges_at_Risk",
+    ascending=False
+)
+
+# Highest revenue exposure
+highest_exposure = retention_analysis.iloc[0]
+
+# Highest churn volume
+highest_churn_volume = retention_analysis.sort_values(
+    "Churned_Customers",
+    ascending=False
+).iloc[0]
+
+col1, col2 = st.columns(2)
+
+col1.metric(
+    "Highest Monthly Charges at Risk",
+    f'${highest_exposure["Monthly_Charges_at_Risk"]:,.2f}'
+)
+
+col2.metric(
+    "Highest Churned Customer Segment",
+    str(highest_churn_volume["Contract"])
+)
+
+# Revenue exposure chart
+fig_exposure = px.bar(
+    retention_analysis,
+    x="Contract",
+    y="Monthly_Charges_at_Risk",
+    color="InternetService",
+    barmode="group",
+    text_auto=".2s",
+    title="Monthly Charges at Risk by Customer Segment"
+)
+
+st.plotly_chart(
+    fig_exposure,
+    use_container_width=True
+)
+
+# Retention recommendations
+st.subheader("🎯 Business Recommendations")
+
+st.info(
+    f'The {highest_exposure["Contract"]} contract segment '
+    f'with {highest_exposure["InternetService"]} internet service '
+    f'has the highest monthly charges associated with churned '
+    f'customers (${highest_exposure["Monthly_Charges_at_Risk"]:,.2f}). '
+    f'This segment deserves further investigation for retention opportunities.'
+)
+
+st.caption(
+    "Monthly Charges at Risk represents the current monthly charges "
+    "of churned customers. It is not confirmed future revenue loss."
+)
+
+
 if risk_analysis.empty:
     st.info("No customer segments available.")
     st.stop()
@@ -106,3 +267,84 @@ st.info(
     f'has the highest observed churn rate of '
     f'{highest_risk["Churn_Rate"]:.2f}%.'
 )
+
+
+# ==========================================
+# CUSTOMER SEGMENT COMPARISON
+# ==========================================
+
+st.divider()
+
+st.header("⚖️ Customer Segment Comparison")
+
+st.markdown(
+    "Compare customer groups to understand differences "
+    "in churn behaviour, monthly charges and tenure."
+)
+
+contract_options = sorted(df["Contract"].dropna().unique())
+
+if len(contract_options) >= 2:
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        segment_a = st.selectbox(
+            "Select First Contract",
+            contract_options,
+            index=0,
+            key="comparison_segment_a"
+        )
+
+    with col2:
+        segment_b = st.selectbox(
+            "Select Second Contract",
+            contract_options,
+            index=1,
+            key="comparison_segment_b"
+        )
+
+    comparison_df = df[
+        df["Contract"].isin([segment_a, segment_b])
+    ].copy()
+
+    comparison = comparison_df.groupby("Contract").agg(
+        Total_Customers=("customerID", "count"),
+        Churned_Customers=(
+            "Churn",
+            lambda x: (x == "Yes").sum()
+        ),
+        Average_Monthly_Charges=("MonthlyCharges", "mean"),
+        Average_Tenure=("tenure", "mean")
+    ).reset_index()
+
+    comparison["Churn_Rate"] = (
+        comparison["Churned_Customers"]
+        / comparison["Total_Customers"]
+    ) * 100
+
+    st.subheader("Comparison Results")
+
+    st.dataframe(
+        comparison.round(2),
+        use_container_width=True,
+        hide_index=True
+    )
+
+    fig_comparison = px.bar(
+        comparison,
+        x="Contract",
+        y="Churn_Rate",
+        color="Contract",
+        text_auto=".2f",
+        title="Churn Rate Comparison",
+        labels={"Churn_Rate": "Churn Rate (%)"}
+    )
+
+    st.plotly_chart(
+        fig_comparison,
+        use_container_width=True
+    )
+
+else:
+    st.warning("At least two contract types are required.")
