@@ -2,7 +2,7 @@
 import streamlit as st
 import pandas as pd
 import plotly.express as px
-from src.database import load_customers
+from src.data_loader import load_data as load_customer_data
 
 
 # ==========================================
@@ -32,10 +32,9 @@ PLOT_TEMPLATE = "plotly_white"
 # ==========================================
 # LOAD DATA
 # ==========================================
-
 @st.cache_data(ttl=300)
 def load_data():
-    return load_customers()
+    return load_customer_data(source="csv")
 
 
 try:
