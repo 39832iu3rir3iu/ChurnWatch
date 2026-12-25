@@ -3,13 +3,14 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 
-from src.data_loader import load_data
+from src.data_loader import load_raw_data, load_data
+from src.data_cleaning import clean_data
 from src.data_quality import analyze_data_quality
 
 
-# =====================================
+# -----------------------------------------
 # PAGE CONFIGURATION
-# =====================================
+# -----------------------------------------
 
 st.set_page_config(
     page_title="Data Quality | ChurnWatch",
@@ -17,321 +18,152 @@ st.set_page_config(
     layout="wide"
 )
 
+st.title("🔍 Data Quality & Validation")
+st.caption(
+    "Monitor dataset quality, identify data issues "
+    "and evaluate the impact of data cleaning."
+)
 
-# =====================================
-# CHART THEME
-# =====================================
 
-def style_chart(fig, height=400):
+# -----------------------------------------
+# DATA LOADING
+# -----------------------------------------
 
+@st.cache_data(ttl=300)
+def get_raw_data():
+    return load_raw_data()
+
+
+@st.cache_data(ttl=300)
+def get_cleaned_data():
+    return clean_data(get_raw_data())
+
+
+try:
+    raw_df = get_raw_data()
+    cleaned_df = get_cleaned_data()
+
+    raw_quality = analyze_data_quality(raw_df)
+    cleaned_quality = analyze_data_quality(cleaned_df)
+
+except Exception as e:
+    st.error(f"Unable to load or analyze data: {e}")
+    st.stop()
+
+
+# -----------------------------------------
+# HELPER FUNCTIONS
+# -----------------------------------------
+
+def style_chart(fig, height=350):
     fig.update_layout(
         template="plotly_white",
         height=height,
-        margin=dict(l=20, r=20, t=60, b=20),
-        title_font_size=17,
-        legend_title_text=""
+        margin=dict(l=20, r=20, t=45, b=20),
+        font=dict(size=12)
     )
-
     return fig
 
 
-# =====================================
-# LOAD DATA
-# =====================================
-
-@st.cache_data(ttl=300)
-def get_data():
-
-    return load_data(source="csv")
-
-
-try:
-
-    df = get_data()
-
-    if df is None or df.empty:
-
-        st.warning("No customer data available.")
-        st.stop()
-
-except Exception as error:
-
-    st.error(f"Data loading failed: {error}")
-    st.stop()
+def score_status(score):
+    if score >= 90:
+        return "Excellent"
+    elif score >= 75:
+        return "Good"
+    elif score >= 50:
+        return "Needs Improvement"
+    return "Poor"
 
 
-# =====================================
-# DATA QUALITY ANALYSIS
-# =====================================
-
-try:
-
-    quality = analyze_data_quality(df)
-
-except Exception as error:
-
-    st.error(f"Data quality analysis failed: {error}")
-    st.stop()
+def create_download_csv(df):
+    return df.to_csv(index=False).encode("utf-8")
 
 
-# =====================================
-# HEADER
-# =====================================
+# -----------------------------------------
+# OVERVIEW
+# -----------------------------------------
 
-st.title("🔍 Data Quality & Validation")
+st.subheader("Dataset Overview")
 
-st.write(
-    "Monitor dataset reliability through completeness, "
-    "duplicate detection, missing values and business "
-    "rule validation."
-)
+col1, col2, col3, col4 = st.columns(4)
+
+with col1:
+    st.metric(
+        "Original Records",
+        f"{len(raw_df):,}"
+    )
+
+with col2:
+    st.metric(
+        "Cleaned Records",
+        f"{len(cleaned_df):,}",
+        delta=f"{len(cleaned_df) - len(raw_df):,}"
+    )
+
+with col3:
+    st.metric(
+        "Original Missing Values",
+        f"{raw_quality['missing_count']:,}"
+    )
+
+with col4:
+    st.metric(
+        "Duplicate Records",
+        f"{raw_quality['duplicate_records']:,}"
+    )
+
+
+# -----------------------------------------
+# QUALITY SCORE
+# -----------------------------------------
 
 st.divider()
 
+st.subheader("Overall Data Quality Score")
 
-# =====================================
-# QUALITY STATUS
-# =====================================
-
-completeness = float(
-    quality.get("completeness", 0)
-)
-
-if completeness >= 95:
-
-    quality_status = "Excellent"
-    status_message = "Dataset completeness is excellent."
-
-elif completeness >= 80:
-
-    quality_status = "Good"
-    status_message = "Dataset completeness is good, but some values need attention."
-
-else:
-
-    quality_status = "Needs Attention"
-    status_message = "Dataset has significant missing-value concerns."
-
-
-st.subheader("Overall Data Quality")
+score = raw_quality["quality_score"]
 
 col1, col2 = st.columns([1, 2])
 
 with col1:
-
     st.metric(
-        "Completeness Score",
-        f"{completeness:.2f}%"
+        "Quality Score",
+        f"{score:.2f}/100",
+        score_status(score)
     )
 
-    st.progress(
-        max(0.0, min(completeness / 100, 1.0))
-    )
+    st.progress(int(score) / 100)
 
 with col2:
 
-    st.markdown(f"### {quality_status}")
-
-    st.info(status_message)
-
-st.divider()
-
-
-# =====================================
-# KPI CARDS
-# =====================================
-
-st.subheader("Dataset Overview")
-
-c1, c2, c3, c4 = st.columns(4)
-
-c1.metric(
-    "Total Rows",
-    f"{quality['total_rows']:,}"
-)
-
-c2.metric(
-    "Total Columns",
-    f"{quality['total_columns']:,}"
-)
-
-c3.metric(
-    "Completeness",
-    f"{completeness:.2f}%"
-)
-
-c4.metric(
-    "Duplicate Records",
-    f"{quality['duplicate_records']:,}"
-)
-
-
-# =====================================
-# ANALYSIS TABS
-# =====================================
-
-tab1, tab2, tab3, tab4 = st.tabs([
-    "📊 Missing Values",
-    "🔁 Duplicate Analysis",
-    "⚠️ Business Validation",
-    "📋 Data Types"
-])
-
-
-# =====================================
-# TAB 1: MISSING VALUES
-# =====================================
-
-with tab1:
-
-    st.subheader("Missing Value Analysis")
-
-    missing_df = pd.DataFrame({
-        "Column": quality["missing_values"].index,
-        "Missing Values": quality["missing_values"].values,
-        "Missing Percentage": quality["missing_percentage"].values
-    })
-
-    missing_df["Missing Values"] = pd.to_numeric(
-        missing_df["Missing Values"],
-        errors="coerce"
-    ).fillna(0)
-
-    missing_df["Missing Percentage"] = pd.to_numeric(
-        missing_df["Missing Percentage"],
-        errors="coerce"
-    ).fillna(0)
-
-    missing_df = missing_df.sort_values(
-        "Missing Percentage",
-        ascending=False
-    )
-
-    missing_columns = missing_df[
-        missing_df["Missing Values"] > 0
-    ]
-
-    if missing_columns.empty:
-
-        st.success("No missing values detected in the dataset.")
-
-    else:
-
-        col1, col2 = st.columns(2)
-
-        with col1:
-
-            st.metric(
-                "Columns with Missing Values",
-                len(missing_columns)
-            )
-
-        with col2:
-
-            st.metric(
-                "Total Missing Cells",
-                f"{int(missing_df['Missing Values'].sum()):,}"
-            )
-
-        fig = px.bar(
-            missing_columns,
-            x="Column",
-            y="Missing Values",
-            color="Missing Percentage",
-            color_continuous_scale="Reds",
-            text_auto=True,
-            title="Missing Values by Column"
-        )
-
-        st.plotly_chart(
-            style_chart(fig, 450),
-            use_container_width=True
-        )
-
-        fig2 = px.bar(
-            missing_columns,
-            x="Column",
-            y="Missing Percentage",
-            color="Missing Percentage",
-            color_continuous_scale="Oranges",
-            text_auto=".2f",
-            title="Missing Value Percentage"
-        )
-
-        st.plotly_chart(
-            style_chart(fig2, 400),
-            use_container_width=True
-        )
-
-    st.subheader("Missing Value Details")
-
-    st.dataframe(
-        missing_df.round(2),
-        use_container_width=True,
-        hide_index=True
-    )
-
-
-# =====================================
-# TAB 2: DUPLICATE ANALYSIS
-# =====================================
-
-with tab2:
-
-    st.subheader("Duplicate Record Analysis")
-
-    total_duplicates = int(
-        quality["duplicate_records"]
-    )
-
-    duplicate_ids = int(
-        quality["duplicate_customer_ids"]
-    )
-
-    unique_records = max(
-        0,
-        len(df) - total_duplicates
-    )
-
-    col1, col2, col3 = st.columns(3)
-
-    col1.metric(
-        "Total Records",
-        f"{len(df):,}"
-    )
-
-    col2.metric(
-        "Duplicate Records",
-        f"{total_duplicates:,}"
-    )
-
-    col3.metric(
-        "Duplicate Customer IDs",
-        f"{duplicate_ids:,}"
-    )
-
-    duplicate_summary = pd.DataFrame({
-        "Record Type": [
-            "Unique Records",
-            "Duplicate Records"
+    score_data = pd.DataFrame({
+        "Dimension": [
+            "Completeness",
+            "Uniqueness",
+            "Validity",
+            "Consistency"
         ],
-        "Count": [
-            unique_records,
-            total_duplicates
+        "Score": [
+            raw_quality["completeness"],
+            raw_quality["uniqueness"],
+            raw_quality["validity"],
+            raw_quality["consistency"]
         ]
     })
 
-    fig = px.pie(
-        duplicate_summary,
-        names="Record Type",
-        values="Count",
-        hole=0.55,
-        color="Record Type",
-        color_discrete_map={
-            "Unique Records": "#16A34A",
-            "Duplicate Records": "#DC2626"
-        },
-        title="Unique vs Duplicate Records"
+    fig = px.bar(
+        score_data,
+        x="Dimension",
+        y="Score",
+        color="Dimension",
+        text="Score",
+        range_y=[0, 105],
+        title="Quality Dimensions"
+    )
+
+    fig.update_traces(
+        texttemplate="%{text:.1f}%",
+        textposition="outside"
     )
 
     st.plotly_chart(
@@ -339,133 +171,365 @@ with tab2:
         use_container_width=True
     )
 
-    if total_duplicates == 0:
 
-        st.success("No duplicate records detected.")
+# -----------------------------------------
+# BEFORE VS AFTER CLEANING
+# -----------------------------------------
 
-    else:
+st.divider()
 
-        st.warning(
-            f"{total_duplicates:,} duplicate records "
-            "were detected in the dataset."
-        )
+st.subheader("Before vs After Data Cleaning")
 
-    st.caption(
-        "Duplicate records and duplicate customer IDs are "
-        "separate checks and may overlap."
+comparison = pd.DataFrame({
+    "Metric": [
+        "Total Records",
+        "Missing Values",
+        "Duplicate Records",
+        "Completeness Score"
+    ],
+    "Before Cleaning": [
+        len(raw_df),
+        raw_quality["missing_count"],
+        raw_quality["duplicate_records"],
+        raw_quality["completeness"]
+    ],
+    "After Cleaning": [
+        len(cleaned_df),
+        cleaned_quality["missing_count"],
+        cleaned_quality["duplicate_records"],
+        cleaned_quality["completeness"]
+    ]
+})
+
+st.dataframe(
+    comparison,
+    use_container_width=True,
+    hide_index=True
+)
+
+col1, col2, col3 = st.columns(3)
+
+with col1:
+    st.metric(
+        "Records Removed",
+        f"{len(raw_df) - len(cleaned_df):,}"
+    )
+
+with col2:
+    st.metric(
+        "Duplicates Removed",
+        f"{raw_quality['duplicate_records'] - cleaned_quality['duplicate_records']:,}"
+    )
+
+with col3:
+    st.metric(
+        "Missing Values Resolved",
+        f"{raw_quality['missing_count'] - cleaned_quality['missing_count']:,}"
     )
 
 
-# =====================================
+# -----------------------------------------
+# TABS
+# -----------------------------------------
+
+st.divider()
+
+tab1, tab2, tab3, tab4, tab5 = st.tabs([
+    "Missing Values",
+    "Duplicate Analysis",
+    "Business Validation",
+    "Data Types",
+    "Cleaning Report"
+])
+
+
+# -----------------------------------------
+# TAB 1: MISSING VALUES
+# -----------------------------------------
+
+with tab1:
+
+    st.subheader("Missing Value Analysis")
+
+    missing_df = pd.DataFrame({
+        "Column": raw_quality["missing_values"].index,
+        "Missing Count": raw_quality["missing_values"].values,
+        "Missing Percentage": raw_quality["missing_percentage"].values
+    })
+
+    missing_df = missing_df[
+        missing_df["Missing Count"] > 0
+    ].sort_values(
+        by="Missing Count",
+        ascending=False
+    )
+
+    if missing_df.empty:
+        st.success("No missing values found in the raw dataset.")
+
+    else:
+
+        fig = px.bar(
+            missing_df,
+            x="Column",
+            y="Missing Count",
+            color="Missing Percentage",
+            text="Missing Count",
+            title="Missing Values by Column"
+        )
+
+        st.plotly_chart(
+            style_chart(fig),
+            use_container_width=True
+        )
+
+        st.dataframe(
+            missing_df,
+            use_container_width=True,
+            hide_index=True
+        )
+
+    st.markdown("#### Records Containing Missing Values")
+
+    if raw_quality["missing_records"].empty:
+        st.success("No records with missing values.")
+
+    else:
+        st.dataframe(
+            raw_quality["missing_records"],
+            use_container_width=True
+        )
+
+        st.download_button(
+            "Download Missing Records",
+            create_download_csv(
+                raw_quality["missing_records"]
+            ),
+            file_name="missing_records.csv",
+            mime="text/csv"
+        )
+
+
+# -----------------------------------------
+# TAB 2: DUPLICATE ANALYSIS
+# -----------------------------------------
+
+with tab2:
+
+    st.subheader("Duplicate Record Analysis")
+
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+        st.metric(
+            "Duplicate Records",
+            raw_quality["duplicate_records"]
+        )
+
+    with col2:
+        st.metric(
+            "Duplicate Customer IDs",
+            raw_quality["duplicate_customer_ids"]
+        )
+
+    with col3:
+        st.metric(
+            "Unique Records",
+            len(raw_df) - raw_quality["duplicate_records"]
+        )
+
+    duplicate_data = pd.DataFrame({
+        "Category": ["Unique Records", "Duplicate Records"],
+        "Count": [
+            len(raw_df) - raw_quality["duplicate_records"],
+            raw_quality["duplicate_records"]
+        ]
+    })
+
+    fig = px.pie(
+        duplicate_data,
+        names="Category",
+        values="Count",
+        title="Unique vs Duplicate Records",
+        hole=0.45
+    )
+
+    st.plotly_chart(
+        style_chart(fig),
+        use_container_width=True
+    )
+
+    st.markdown("#### Duplicate Record Details")
+
+    if raw_quality["duplicate_data"].empty:
+        st.success("No duplicate records found.")
+
+    else:
+        st.dataframe(
+            raw_quality["duplicate_data"],
+            use_container_width=True
+        )
+
+        st.download_button(
+            "Download Duplicate Records",
+            create_download_csv(
+                raw_quality["duplicate_data"]
+            ),
+            file_name="duplicate_records.csv",
+            mime="text/csv"
+        )
+
+    st.markdown("#### Duplicate Customer ID Details")
+
+    if raw_quality["duplicate_customer_data"].empty:
+        st.success("No duplicate Customer IDs found.")
+
+    else:
+        st.dataframe(
+            raw_quality["duplicate_customer_data"],
+            use_container_width=True
+        )
+
+        st.download_button(
+            "Download Duplicate Customer IDs",
+            create_download_csv(
+                raw_quality["duplicate_customer_data"]
+            ),
+            file_name="duplicate_customer_ids.csv",
+            mime="text/csv"
+        )
+
+
+# -----------------------------------------
 # TAB 3: BUSINESS VALIDATION
-# =====================================
+# -----------------------------------------
 
 with tab3:
 
     st.subheader("Business Rule Validation")
 
-    business_df = pd.DataFrame(
-        list(quality["business_issues"].items()),
-        columns=[
-            "Validation Rule",
-            "Issue Count"
-        ]
-    )
+    business_data = pd.DataFrame({
+        "Issue": list(raw_quality["business_issues"].keys()),
+        "Invalid Records": list(raw_quality["business_issues"].values())
+    })
 
-    business_df["Issue Count"] = pd.to_numeric(
-        business_df["Issue Count"],
-        errors="coerce"
-    ).fillna(0)
-
-    business_df["Issue Count"] = (
-        business_df["Issue Count"].astype(int)
-    )
-
-    total_issues = int(
-        business_df["Issue Count"].sum()
-    )
+    numeric_data = pd.DataFrame({
+        "Column": list(raw_quality["invalid_numeric_values"].keys()),
+        "Invalid Numeric Values": list(raw_quality["invalid_numeric_values"].values())
+    })
 
     col1, col2 = st.columns(2)
 
-    col1.metric(
-        "Validation Rules",
-        len(business_df)
+    with col1:
+
+        st.markdown("#### Business Rule Issues")
+
+        if business_data.empty:
+            st.info("No business validation rules available.")
+
+        else:
+
+            fig = px.bar(
+                business_data,
+                x="Issue",
+                y="Invalid Records",
+                color="Issue",
+                text="Invalid Records",
+                title="Business Validation Issues"
+            )
+
+            st.plotly_chart(
+                style_chart(fig),
+                use_container_width=True
+            )
+
+            st.dataframe(
+                business_data,
+                use_container_width=True,
+                hide_index=True
+            )
+
+    with col2:
+
+        st.markdown("#### Numeric Validation")
+
+        if numeric_data.empty:
+            st.info("No numeric columns available for validation.")
+
+        else:
+            st.dataframe(
+                numeric_data,
+                use_container_width=True,
+                hide_index=True
+            )
+
+    st.markdown("#### Invalid Business Records")
+
+    issue_names = list(
+        raw_quality["business_issue_records"].keys()
     )
 
-    col2.metric(
-        "Total Issue Count",
-        f"{total_issues:,}"
-    )
+    if issue_names:
 
-    if business_df.empty:
-
-        st.info("No business validation rules were returned.")
-
-    else:
-
-        fig = px.bar(
-            business_df,
-            x="Validation Rule",
-            y="Issue Count",
-            color="Issue Count",
-            color_continuous_scale="Reds",
-            text_auto=True,
-            title="Business Rule Violations"
+        selected_issue = st.selectbox(
+            "Select validation issue",
+            issue_names
         )
 
-        st.plotly_chart(
-            style_chart(fig, 450),
+        issue_records = raw_quality[
+            "business_issue_records"
+        ][selected_issue]
+
+        if issue_records.empty:
+            st.success(
+                f"No records found for {selected_issue}."
+            )
+
+        else:
+
+            st.dataframe(
+                issue_records,
+                use_container_width=True
+            )
+
+            st.download_button(
+                "Download Invalid Records",
+                create_download_csv(issue_records),
+                file_name="invalid_business_records.csv",
+                mime="text/csv"
+            )
+
+    st.markdown("#### Invalid Numeric Records")
+
+    if raw_quality["invalid_numeric_records"]:
+
+        selected_column = st.selectbox(
+            "Select numeric column",
+            list(raw_quality["invalid_numeric_records"].keys())
+        )
+
+        numeric_records = raw_quality[
+            "invalid_numeric_records"
+        ][selected_column]
+
+        st.dataframe(
+            numeric_records,
             use_container_width=True
         )
 
-        st.dataframe(
-            business_df,
-            use_container_width=True,
-            hide_index=True
-        )
 
-    if total_issues == 0:
-
-        st.success(
-            "No issues were detected by the configured "
-            "business validation checks."
-        )
-
-    else:
-
-        st.warning(
-            f"{total_issues:,} validation issues detected. "
-            "Review the affected rules."
-        )
-
-
-# =====================================
+# -----------------------------------------
 # TAB 4: DATA TYPES
-# =====================================
+# -----------------------------------------
 
 with tab4:
 
     st.subheader("Column Data Types")
 
-    dtype_df = pd.DataFrame(
-        list(quality["data_types"].items()),
-        columns=[
-            "Column",
-            "Data Type"
-        ]
-    )
-
-    col1, col2 = st.columns(2)
-
-    col1.metric(
-        "Total Columns",
-        len(dtype_df)
-    )
-
-    col2.metric(
-        "Data Types",
-        dtype_df["Data Type"].nunique()
-    )
+    dtype_df = pd.DataFrame({
+        "Column": list(raw_quality["data_types"].keys()),
+        "Data Type": list(raw_quality["data_types"].values())
+    })
 
     st.dataframe(
         dtype_df,
@@ -473,23 +537,15 @@ with tab4:
         hide_index=True
     )
 
-    type_summary = (
-        dtype_df["Data Type"]
-        .value_counts()
-        .reset_index()
-    )
+    type_counts = dtype_df["Data Type"].value_counts().reset_index()
 
-    type_summary.columns = [
-        "Data Type",
-        "Column Count"
-    ]
+    type_counts.columns = ["Data Type", "Count"]
 
     fig = px.pie(
-        type_summary,
+        type_counts,
         names="Data Type",
-        values="Column Count",
-        hole=0.5,
-        title="Distribution of Column Data Types"
+        values="Count",
+        title="Data Type Distribution"
     )
 
     st.plotly_chart(
@@ -498,117 +554,130 @@ with tab4:
     )
 
 
+# -----------------------------------------
+# TAB 5: CLEANING REPORT
+# -----------------------------------------
 
-# =====================================
-# QUALITY RECOMMENDATIONS
-# =====================================
+with tab5:
+
+    st.subheader("Data Cleaning Report")
+
+    report = pd.DataFrame({
+        "Metric": [
+            "Total Records",
+            "Duplicate Records",
+            "Missing Values",
+            "Completeness"
+        ],
+        "Before Cleaning": [
+            len(raw_df),
+            raw_quality["duplicate_records"],
+            raw_quality["missing_count"],
+            raw_quality["completeness"]
+        ],
+        "After Cleaning": [
+            len(cleaned_df),
+            cleaned_quality["duplicate_records"],
+            cleaned_quality["missing_count"],
+            cleaned_quality["completeness"]
+        ]
+    })
+
+    st.dataframe(
+        report,
+        use_container_width=True,
+        hide_index=True
+    )
+
+    st.markdown("#### Cleaning Summary")
+
+    st.write(
+        f"Original dataset contained **{len(raw_df):,} records**."
+    )
+
+    st.write(
+        f"Cleaned dataset contains **{len(cleaned_df):,} records**."
+    )
+
+    st.write(
+        f"**{len(raw_df) - len(cleaned_df):,} records** were removed during cleaning."
+    )
+
+    st.write(
+        f"Original completeness: **{raw_quality['completeness']:.2f}%**"
+    )
+
+    st.write(
+        f"Cleaned completeness: **{cleaned_quality['completeness']:.2f}%**"
+    )
+
+    st.download_button(
+        "Download Cleaned Dataset",
+        create_download_csv(cleaned_df),
+        file_name="cleaned_telco_churn.csv",
+        mime="text/csv"
+    )
+
+    st.download_button(
+        "Download Quality Report",
+        create_download_csv(report),
+        file_name="data_quality_report.csv",
+        mime="text/csv"
+    )
+
+
+# -----------------------------------------
+# RECOMMENDATIONS
+# -----------------------------------------
 
 st.divider()
 
-st.subheader("🎯 Data Quality Recommendations")
+st.subheader("Data Quality Recommendations")
 
 recommendations = []
 
-total_duplicates = int(
-    quality["duplicate_records"]
-)
-
-total_issues = sum(
-    pd.to_numeric(
-        pd.Series(list(quality["business_issues"].values())),
-        errors="coerce"
-    ).fillna(0)
-)
-
-if completeness < 100:
-
+if raw_quality["missing_count"] > 0:
     recommendations.append(
-        "Review missing values and decide whether they "
-        "should be corrected, imputed or retained."
+        "Investigate missing values and apply suitable imputation or correction strategies."
     )
 
-if total_duplicates > 0:
-
+if raw_quality["duplicate_records"] > 0:
     recommendations.append(
-        f"Investigate {total_duplicates:,} duplicate records "
-        "before performing customer-level analysis."
+        "Review duplicate records to ensure customer data is not counted multiple times."
     )
 
-if total_issues > 0:
-
+if raw_quality["duplicate_customer_ids"] > 0:
     recommendations.append(
-        f"Review the {int(total_issues):,} business validation "
-        "issues identified in the dataset."
+        "Investigate duplicate Customer IDs because they may affect customer-level analysis."
+    )
+
+if sum(raw_quality["business_issues"].values()) > 0:
+    recommendations.append(
+        "Review business rule violations before using the dataset for reporting."
+    )
+
+if sum(raw_quality["invalid_numeric_values"].values()) > 0:
+    recommendations.append(
+        "Convert invalid numeric values into appropriate numeric formats after reviewing the source records."
     )
 
 if not recommendations:
-
     st.success(
-        "No immediate data quality concerns were identified "
-        "by the configured checks."
+        "No issues were detected by the configured validation checks."
     )
 
 else:
 
     for recommendation in recommendations:
-
-        st.info(recommendation)
-
-
-# =====================================
-# DOWNLOAD QUALITY REPORT
-# =====================================
-
-st.divider()
-
-st.subheader("📥 Download Data Quality Report")
-
-report_data = missing_df.to_csv(
-    index=False
-).encode("utf-8")
-
-st.download_button(
-    label="Download Missing Values Report (CSV)",
-    data=report_data,
-    file_name="ChurnWatch_Data_Quality.csv",
-    mime="text/csv",
-    key="download_quality_report"
-)
-
-full_report = pd.DataFrame({
-    "Metric": [
-        "Total Rows",
-        "Total Columns",
-        "Completeness",
-        "Duplicate Records",
-        "Duplicate Customer IDs"
-    ],
-    "Value": [
-        quality["total_rows"],
-        quality["total_columns"],
-        f"{completeness:.2f}%",
-        quality["duplicate_records"],
-        quality["duplicate_customer_ids"]
-    ]
-})
-
-st.download_button(
-    label="Download Quality Summary (CSV)",
-    data=full_report.to_csv(index=False).encode("utf-8"),
-    file_name="ChurnWatch_Quality_Summary.csv",
-    mime="text/csv",
-    key="download_quality_summary"
-)
+        st.warning(recommendation)
 
 
-# =====================================
+# -----------------------------------------
 # FOOTER
-# =====================================
+# -----------------------------------------
 
 st.divider()
 
 st.caption(
-    "ChurnWatch | Data Quality & Validation | "
-    "Python, MySQL, Pandas, Plotly and Streamlit"
+    "ChurnWatch | Data Quality & Validation Module"
 )
-

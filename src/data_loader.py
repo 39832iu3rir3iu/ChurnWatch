@@ -12,6 +12,30 @@ DEFAULT_CSV_PATH = (
 )
 
 
+def load_raw_data(file_path=None):
+    """
+    Load original customer data without applying cleaning.
+    """
+
+    csv_path = (
+        Path(file_path)
+        if file_path is not None
+        else DEFAULT_CSV_PATH
+    )
+
+    if not csv_path.exists():
+        raise FileNotFoundError(
+            f"Customer CSV file not found: {csv_path}"
+        )
+
+    df = pd.read_csv(csv_path)
+
+    if df.empty:
+        raise ValueError("No customer data found.")
+
+    return df
+
+
 def load_data(file_path=None, source="csv"):
     """
     Load customer data from CSV or MySQL,
@@ -20,7 +44,6 @@ def load_data(file_path=None, source="csv"):
 
     if source == "mysql":
 
-        # Import only when MySQL is actually requested
         from src.database import load_customers
 
         df = load_customers()

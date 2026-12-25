@@ -1,13 +1,18 @@
 
 import pandas as pd
+import joblib
+
+from pathlib import Path
 
 from sklearn.model_selection import train_test_split
 from sklearn.compose import ColumnTransformer
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.impute import SimpleImputer
+
 from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import RandomForestClassifier
+
 from sklearn.metrics import (
     accuracy_score,
     precision_score,
@@ -22,10 +27,7 @@ def train_and_compare_models(df):
 
     data = df.copy()
 
-    data = data.drop(
-        columns=["customerID"],
-        errors="ignore"
-    )
+    data = data.drop(columns=["customerID"], errors="ignore")
 
     data["Churn"] = (
         data["Churn"]
@@ -89,6 +91,7 @@ def train_and_compare_models(df):
 
     results = {}
     trained_models = {}
+    confusion_matrices = {}
 
     for name, classifier in models.items():
 
@@ -107,43 +110,37 @@ def train_and_compare_models(df):
                 accuracy_score(y_test, predictions) * 100, 2
             ),
             "Precision": round(
-                precision_score(
-                    y_test, predictions, zero_division=0
-                ) * 100, 2
+                precision_score(y_test, predictions, zero_division=0) * 100, 2
             ),
             "Recall": round(
-                recall_score(
-                    y_test, predictions, zero_division=0
-                ) * 100, 2
+                recall_score(y_test, predictions, zero_division=0) * 100, 2
             ),
             "F1 Score": round(
-                f1_score(
-                    y_test, predictions, zero_division=0
-                ) * 100, 2
+                f1_score(y_test, predictions, zero_division=0) * 100, 2
             ),
             "ROC-AUC": round(
                 roc_auc_score(y_test, probabilities) * 100, 2
             )
         }
 
+        confusion_matrices[name] = confusion_matrix(
+            y_test,
+            predictions,
+            labels=[0, 1]
+        )
+
         trained_models[name] = pipeline
 
     return {
         "results": pd.DataFrame(results).T,
         "models": trained_models,
+        "confusion_matrices": confusion_matrices,
         "X_test": X_test,
         "y_test": y_test
     }
 
-import joblib
-from pathlib import Path
-
 
 def save_best_model(training_result):
-    """
-    Select the model with the highest F1 score
-    and save it for future predictions.
-    """
 
     results = training_result["results"]
     models = training_result["models"]
@@ -152,6 +149,7 @@ def save_best_model(training_result):
     best_model = models[best_model_name]
 
     project_root = Path(__file__).resolve().parent.parent
+
     model_folder = project_root / "models"
     model_folder.mkdir(parents=True, exist_ok=True)
 

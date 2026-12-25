@@ -14,7 +14,6 @@ from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-# Local system ke liye .env load hoga
 load_dotenv(BASE_DIR / ".env")
 
 
@@ -100,6 +99,88 @@ def load_customers():
     engine = get_database_engine()
 
     query = text("SELECT * FROM customers")
+
+    with engine.connect() as connection:
+        df = pd.read_sql_query(query, connection)
+
+    return df
+
+
+# =====================================
+# SAVE PREDICTION TO MYSQL
+# =====================================
+
+def save_prediction(
+    customer_id,
+    churn_probability,
+    risk_category,
+    model_name,
+    prediction_type
+):
+    """Save an ML prediction into the predictions table."""
+
+    engine = get_database_engine()
+
+    if customer_id is not None:
+        customer_id = str(customer_id).strip() or None
+
+    query = text("""
+        INSERT INTO predictions (
+            customer_id,
+            churn_probability,
+            risk_category,
+            model_name,
+            prediction_type
+        )
+        VALUES (
+            :customer_id,
+            :churn_probability,
+            :risk_category,
+            :model_name,
+            :prediction_type
+        )
+    """)
+
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                query,
+                {
+                    "customer_id": customer_id,
+                    "churn_probability": float(churn_probability),
+                    "risk_category": str(risk_category),
+                    "model_name": str(model_name),
+                    "prediction_type": str(prediction_type)
+                }
+            )
+
+        return True
+
+    except Exception as error:
+        print("Prediction Save Failed:", error)
+        return False
+
+
+# =====================================
+# LOAD PREDICTION HISTORY
+# =====================================
+
+def load_prediction_history():
+
+    engine = get_database_engine()
+
+    query = text("""
+        SELECT
+            prediction_id,
+            customer_id,
+            churn_probability,
+            risk_category,
+            model_name,
+            prediction_type,
+            prediction_date
+        FROM predictions
+        ORDER BY prediction_date DESC
+    """)
 
     with engine.connect() as connection:
         df = pd.read_sql_query(query, connection)

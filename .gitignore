@@ -1,34 +1,31 @@
-.env
-.venv/
+
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+*.pyo
 
 # Virtual Environment
 .venv/
 venv/
 env/
 
-# Python Cache
-__pycache__/
-*.py[cod]
-*.pyo
-
-# Environment Variables
+# Environment Variables and Secrets
 .env
 .env.*
 !.env.example
 
-# Streamlit Secrets
+# Streamlit
 .streamlit/secrets.toml
 
-# IDE Files
+# IDE
 .vscode/
 .idea/
 
-# System Files
+# Operating System
 .DS_Store
 Thumbs.db
 
-# Temporary Files
+# Temporary files
 *.log
 *.tmp
+src/database.py1
