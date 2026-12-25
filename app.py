@@ -339,13 +339,25 @@ if total_customers == 0:
     st.stop()
 
 
+
 # ==========================================
-# KPI CARDS
+# ADVANCED KPI CARDS
 # ==========================================
 
 st.subheader("Business Performance Overview")
 
-col1, col2, col3, col4 = st.columns(4)
+avg_churned_tenure = (
+    churned_customers["tenure"].mean()
+    if churn_count > 0 else 0
+)
+
+avg_churned_charges = (
+    churned_customers["MonthlyCharges"].mean()
+    if churn_count > 0 else 0
+)
+
+# First row
+col1, col2, col3 = st.columns(3)
 
 with col1:
     st.metric(
@@ -365,13 +377,35 @@ with col3:
         value=f"{churn_rate:.2f}%"
     )
 
+# Second row
+col4, col5, col6 = st.columns(3)
+
 with col4:
     st.metric(
-        label="Monthly Charges of Churned Customers",
+        label="Retention Rate",
+        value=f"{retention_rate:.2f}%"
+    )
+
+with col5:
+    st.metric(
+        label="Monthly Charges at Risk",
         value=f"${revenue_exposure:,.2f}"
     )
 
+with col6:
+    st.metric(
+        label="Avg. Churned Tenure",
+        value=f"{avg_churned_tenure:.1f} months"
+    )
+
+st.caption(
+    "Monthly Charges at Risk represents the sum of monthly "
+    "charges associated with churned customers, not confirmed "
+    "future revenue loss."
+)
+
 st.divider()
+
 
 
 # ==========================================
