@@ -2,8 +2,7 @@
 import streamlit as st
 import pandas as pd
 import plotly.express as px
-
-from src.data_loader import load_customer_data
+from src.data_loader import load_data
 
 st.set_page_config(
     page_title="Churn Risk Analysis",
@@ -18,10 +17,10 @@ st.markdown(
 )
 
 @st.cache_data
-def load_data():
-    return load_customer_data(source="csv")
+def get_customer_data():
+    return load_data(source="csv")
 
-df = load_data()
+df = get_customer_data()
 
 if df is None or df.empty:
     st.error("Customer data could not be loaded.")

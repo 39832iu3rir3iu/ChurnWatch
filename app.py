@@ -829,6 +829,205 @@ st.info(
     f"within the selected dataset."
 )
 
+# ==========================================
+# CHURN RISK ANALYSIS
+# ==========================================
+
+st.divider()
+
+st.header("🎯 Churn Risk Analysis")
+
+st.markdown(
+    "Identify customer segments with higher churn rates "
+    "to support targeted retention strategies."
+)
+
+# Analyze risk by Contract and Internet Service
+risk_analysis = filtered_df.groupby(
+    ["Contract", "InternetService"]
+).agg(
+    Total_Customers=("customerID", "count"),
+    Churned_Customers=(
+        "Churn",
+        lambda x: (x == "Yes").sum()
+    ),
+    Monthly_Charges_at_Risk=(
+        "MonthlyCharges",
+        lambda x: x[filtered_df.loc[x.index, "Churn"] == "Yes"].sum()
+    )
+).reset_index()
+
+# Calculate churn percentage
+risk_analysis["Churn_Rate"] = (
+    risk_analysis["Churned_Customers"]
+    / risk_analysis["Total_Customers"].replace(0, float("nan"))
+) * 100
+
+# Remove empty segments
+risk_analysis = risk_analysis[
+    risk_analysis["Total_Customers"] > 0
+].copy()
+
+# Sort highest churn rate first
+risk_analysis = risk_analysis.sort_values(
+    "Churn_Rate",
+    ascending=False
+)
+
+# Display highest-risk segment
+highest_risk = risk_analysis.iloc[0]
+
+col1, col2 = st.columns(2)
+
+with col1:
+    st.metric(
+        "Highest Risk Segment",
+        f"{highest_risk['Contract']}"
+    )
+
+with col2:
+    st.metric(
+        "Segment Churn Rate",
+        f"{highest_risk['Churn_Rate']:.2f}%"
+    )
+
+# Risk analysis chart
+fig_risk = px.bar(
+    risk_analysis,
+    x="Contract",
+    y="Churn_Rate",
+    color="InternetService",
+    barmode="group",
+    text_auto=".1f",
+    title="Churn Risk by Contract and Internet Service",
+    labels={
+        "Churn_Rate": "Churn Rate (%)",
+        "Contract": "Contract Type",
+        "InternetService": "Internet Service"
+    }
+)
+
+fig_risk.update_layout(
+    template=PLOT_TEMPLATE,
+    yaxis_title="Churn Rate (%)",
+    xaxis_title="Contract Type"
+)
+
+st.plotly_chart(
+    fig_risk,
+    use_container_width=True
+)
+
+# Detailed risk table
+st.subheader("Customer Segment Risk Details")
+
+st.dataframe(
+    risk_analysis,
+    use_container_width=True,
+    hide_index=True
+)
+
+# Business recommendation
+st.subheader("💡 Retention Recommendation")
+
+st.info(
+    f"The {highest_risk['Contract']} contract segment "
+    f"with {highest_risk['InternetService']} internet service "
+    f"has the highest observed churn rate of "
+    f"{highest_risk['Churn_Rate']:.2f}%. "
+    f"Consider reviewing customer experience and retention "
+    f"strategies for this segment."
+)
+
+
+# ==========================================
+# REVENUE INTELLIGENCE
+# ==========================================
+
+st.divider()
+
+st.header("💰 Revenue Intelligence")
+
+st.markdown(
+    "Analyze monthly revenue exposure and identify "
+    "customer segments that need retention attention."
+)
+
+# Revenue analysis by contract
+revenue_risk_analysis = filtered_df.groupby(
+    "Contract"
+).apply(
+    lambda group: pd.Series({
+        "Total_Customers": len(group),
+        "Churned_Customers": (group["Churn"] == "Yes").sum(),
+        "Monthly_Revenue": group["MonthlyCharges"].sum(),
+        "Revenue_At_Risk": group.loc[
+            group["Churn"] == "Yes",
+            "MonthlyCharges"
+        ].sum()
+    }),
+    include_groups=False
+).reset_index()
+
+revenue_risk_analysis["Churn_Rate"] = (
+    revenue_risk_analysis["Churned_Customers"]
+    / revenue_risk_analysis["Total_Customers"].replace(0, float("nan"))
+) * 100
+
+# Revenue exposure chart
+fig_revenue_risk = px.bar(
+    revenue_risk_analysis,
+    x="Contract",
+    y="Revenue_At_Risk",
+    color="Contract",
+    text_auto=".2s",
+    title="Monthly Charges Associated with Churned Customers",
+    labels={
+        "Revenue_At_Risk": "Monthly Charges at Risk",
+        "Contract": "Contract Type"
+    }
+)
+
+fig_revenue_risk.update_layout(
+    template=PLOT_TEMPLATE,
+    showlegend=False
+)
+
+st.plotly_chart(
+    fig_revenue_risk,
+    use_container_width=True
+)
+
+# Revenue risk table
+st.subheader("Contract-wise Revenue Exposure")
+
+st.dataframe(
+    revenue_risk_analysis,
+    use_container_width=True,
+    hide_index=True
+)
+
+# Retention opportunity
+st.subheader("🎯 Retention Opportunities")
+
+highest_exposure = revenue_risk_analysis.sort_values(
+    "Revenue_At_Risk",
+    ascending=False
+).iloc[0]
+
+st.info(
+    f"{highest_exposure['Contract']} customers represent "
+    f"the highest monthly charges associated with churned "
+    f"customers: ${highest_exposure['Revenue_At_Risk']:,.2f}. "
+    f"Consider reviewing retention strategies for this group."
+)
+
+st.caption(
+    "Revenue at Risk is an estimate based on current monthly "
+    "charges of churned customers. It is not actual realized "
+    "or future revenue loss."
+)
+
 
 # ==========================================
 # FOOTER
