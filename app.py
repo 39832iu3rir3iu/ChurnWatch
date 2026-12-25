@@ -22,11 +22,144 @@ st.set_page_config(
 # ==========================================
 
 CHURN_COLORS = {
-    "Yes": "#E76F51",
-    "No": "#2A9D8F"
+    "Yes": "#F87171",
+    "No": "#34D399"
 }
 
-PLOT_TEMPLATE = "plotly_white"
+PLOT_TEMPLATE = "plotly_dark"
+
+px.defaults.template = PLOT_TEMPLATE
+
+
+# ==========================================
+# PROFESSIONAL DASHBOARD STYLING
+# ==========================================
+
+st.markdown("""
+<style>
+
+/* Main application background */
+.stApp {
+    background-color: #0B1120;
+    color: #E2E8F0;
+}
+
+/* Main content spacing */
+.block-container {
+    padding-top: 2rem;
+    padding-bottom: 2rem;
+    max-width: 1500px;
+}
+
+/* Sidebar */
+[data-testid="stSidebar"] {
+    background-color: #111827;
+    border-right: 1px solid #263449;
+}
+
+[data-testid="stSidebar"] h1 {
+    color: #F8FAFC;
+    font-weight: 800;
+}
+
+/* Main headings */
+h1, h2, h3 {
+    color: #F8FAFC !important;
+    font-weight: 700 !important;
+}
+
+/* Paragraph and captions */
+p, label {
+    color: #CBD5E1;
+}
+
+[data-testid="stCaptionContainer"] {
+    color: #94A3B8;
+}
+
+/* KPI metric cards */
+[data-testid="stMetric"] {
+    background: linear-gradient(
+        145deg,
+        #172338,
+        #111C2E
+    );
+    border: 1px solid #263B55;
+    border-radius: 14px;
+    padding: 20px 18px;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.18);
+    transition: all 0.2s ease;
+}
+
+[data-testid="stMetric"]:hover {
+    border-color: #38BDF8;
+    transform: translateY(-3px);
+}
+
+[data-testid="stMetricLabel"] {
+    color: #94A3B8 !important;
+    font-size: 14px;
+}
+
+[data-testid="stMetricValue"] {
+    color: #F8FAFC !important;
+    font-size: 27px;
+    font-weight: 750;
+}
+
+/* Tabs */
+.stTabs [data-baseweb="tab-list"] {
+    gap: 12px;
+    border-bottom: 1px solid #263449;
+}
+
+.stTabs [data-baseweb="tab"] {
+    color: #94A3B8;
+    font-weight: 600;
+    padding: 12px 16px;
+}
+
+.stTabs [aria-selected="true"] {
+    color: #38BDF8 !important;
+}
+
+/* Buttons */
+.stButton > button,
+.stDownloadButton > button {
+    background-color: #2563EB;
+    color: white;
+    border: none;
+    border-radius: 9px;
+    font-weight: 600;
+    padding: 9px 16px;
+}
+
+.stButton > button:hover,
+.stDownloadButton > button:hover {
+    background-color: #1D4ED8;
+    color: white;
+    border: none;
+}
+
+/* Dataframes */
+[data-testid="stDataFrame"] {
+    border: 1px solid #263449;
+    border-radius: 10px;
+}
+
+/* Dividers */
+hr {
+    border-color: #263449 !important;
+}
+
+/* Info messages */
+[data-testid="stAlert"] {
+    border-radius: 10px;
+}
+
+</style>
+""", unsafe_allow_html=True)
+
 
 
 # ==========================================
