@@ -42,7 +42,7 @@ def style_chart(fig, height=400):
 @st.cache_data(ttl=300)
 def get_data():
 
-    return load_data(source="mysql")
+    return load_data(source="csv")
 
 
 try:

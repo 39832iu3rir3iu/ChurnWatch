@@ -42,7 +42,7 @@ def style_chart(fig):
 @st.cache_data(ttl=300)
 def get_analysis_data():
 
-    df = load_data(source="mysql")
+    df = load_data(source="csv")
 
     factors = calculate_churn_factors(df)
 
