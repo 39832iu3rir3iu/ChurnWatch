@@ -348,3 +348,130 @@ if len(contract_options) >= 2:
 
 else:
     st.warning("At least two contract types are required.")
+
+
+# ==========================================
+# DOWNLOADABLE ANALYSIS REPORT
+# ==========================================
+
+st.divider()
+
+st.header("📥 Download Analysis Report")
+
+st.markdown(
+    "Export customer risk analysis results for "
+    "further analysis and business reporting."
+)
+
+report_columns = [
+    "Contract",
+    "InternetService",
+    "Total_Customers",
+    "Churned_Customers",
+    "Churn_Rate",
+    "Risk_Category",
+    "Monthly_Charges_at_Risk"
+]
+
+report_df = risk_analysis[report_columns].copy()
+
+report_df["Churn_Rate"] = report_df["Churn_Rate"].round(2)
+report_df["Monthly_Charges_at_Risk"] = (
+    report_df["Monthly_Charges_at_Risk"].round(2)
+)
+
+csv_data = report_df.to_csv(index=False).encode("utf-8-sig")
+
+st.download_button(
+    label="📊 Download Churn Risk Report",
+    data=csv_data,
+    file_name="ChurnWatch_Risk_Analysis.csv",
+    mime="text/csv",
+    use_container_width=True
+)
+
+st.caption(
+    "Report contains aggregated customer segment data, "
+    "not individual customer records."
+)
+
+
+# ==========================================
+# EXECUTIVE SUMMARY
+# ==========================================
+
+st.divider()
+
+st.header("📌 Executive Summary")
+
+total_customers = int(risk_analysis["Total_Customers"].sum())
+total_churned = int(risk_analysis["Churned_Customers"].sum())
+
+overall_churn_rate = (
+    (total_churned / total_customers) * 100
+    if total_customers > 0 else 0
+)
+
+total_monthly_charges_at_risk = (
+    risk_analysis["Monthly_Charges_at_Risk"].sum()
+)
+
+highest_churn_segment = risk_analysis.loc[
+    risk_analysis["Churn_Rate"].idxmax()
+]
+
+highest_exposure_segment = risk_analysis.loc[
+    risk_analysis["Monthly_Charges_at_Risk"].idxmax()
+]
+
+col1, col2, col3 = st.columns(3)
+
+col1.metric(
+    "Overall Churn Rate",
+    f"{overall_churn_rate:.2f}%"
+)
+
+col2.metric(
+    "Total Churned Customers",
+    f"{total_churned:,}"
+)
+
+col3.metric(
+    "Monthly Charges at Risk",
+    f"${total_monthly_charges_at_risk:,.2f}"
+)
+
+st.subheader("Key Business Findings")
+
+st.markdown(
+    f"""
+    **1. Overall Customer Churn**
+
+    The overall observed churn rate is {overall_churn_rate:.2f}%.
+
+    **2. Highest Churn Segment**
+
+    {highest_churn_segment['Contract']} contract with
+    {highest_churn_segment['InternetService']} internet service
+    has the highest observed churn rate of
+    {highest_churn_segment['Churn_Rate']:.2f}%.
+
+    **3. Highest Monthly Charges Exposure**
+
+    {highest_exposure_segment['Contract']} contract with
+    {highest_exposure_segment['InternetService']} internet service
+    has the highest monthly charges associated with churned
+    customers: ${highest_exposure_segment['Monthly_Charges_at_Risk']:,.2f}.
+
+    **4. Business Priority**
+
+    Investigate customer experience, pricing concerns and
+    service-related issues in high-churn segments before
+    designing targeted retention strategies.
+    """
+)
+
+st.caption(
+    "Findings are based on observed historical customer data "
+    "and do not establish causal relationships."
+)
