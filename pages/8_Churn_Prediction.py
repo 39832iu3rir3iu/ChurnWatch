@@ -6,13 +6,16 @@ import joblib
 
 from pathlib import Path
 
-from src.database import save_prediction, load_prediction_history
+from src.database import save_prediction, is_database_configured
+
 from src.data_loader import load_data
 from src.churn_model import train_and_compare_models, save_best_model
 from src.customer_insights import (
     get_customer_risk,
     get_retention_recommendations
 )
+
+DATABASE_ENABLED = is_database_configured()
 
 
 # =====================================
@@ -79,6 +82,7 @@ except Exception as error:
     st.stop()
 
 
+
 # =====================================
 # LOAD TRAINED ML MODEL
 # =====================================
@@ -91,14 +95,14 @@ def get_prediction_model():
     model_path = (
         project_root
         / "models"
-        / "best_churn_model.joblib"
+        / "best_churn_model_numpy.joblib"
     )
 
     if model_path.exists():
 
         model = joblib.load(model_path)
 
-        return model, "Saved Random Forest Model"
+        return model, "Saved NumPy Model"
 
     training_result = train_and_compare_models(df)
 
@@ -248,7 +252,6 @@ def show_recommendations(customer):
         )
 
 
-
 # =====================================
 # SAVE PREDICTION FUNCTION
 # =====================================
@@ -264,7 +267,7 @@ def save_prediction_to_mysql(
             customer_id=customer_id,
             churn_probability=float(probability),
             risk_category=str(category),
-            model_name="Random Forest",
+            model_name=str(model_name),
             prediction_type=str(prediction_type)
         )
 
@@ -277,7 +280,6 @@ def save_prediction_to_mysql(
     except Exception as error:
         st.error(f"Database error: {error}")
         return False
-
 
 # =====================================
 # HEADER
@@ -585,60 +587,62 @@ with tab1:
             # SAVE EXISTING CUSTOMER PREDICTION
             # =====================================
 
-            st.divider()
+            if DATABASE_ENABLED:
 
-            st.subheader("Save Prediction to MySQL")
+                st.divider()
 
-            existing_save_key = (
-                f"{selected_id}_{probability:.2f}_{ml_category}_{model_name}"
-            )
+                st.subheader("Save Prediction to MySQL")
 
-            already_saved = (
-                existing_save_key
-                in st.session_state.saved_existing_predictions
-            )
-
-            if st.button(
-                "💾 Save Prediction to MySQL",
-                key="save_existing_prediction",
-                disabled=already_saved,
-                use_container_width=True
-            ):
-
-                with st.spinner("Saving prediction..."):
-
-                    saved = save_prediction_to_mysql(
-                        customer_id=selected_id,
-                        probability=probability,
-                        category=ml_category,
-                        prediction_type="Existing Customer"
-                    )
-
-                if saved:
-
-                    st.session_state.saved_existing_predictions.add(
-                        existing_save_key
-                    )
-
-                    st.success(
-                        f"Prediction for customer {selected_id} saved successfully!"
-                    )
-
-                    st.rerun()
-
-                else:
-
-                    st.error(
-                        "Unable to save prediction. Check database connection and terminal errors."
-                    )
-
-            if already_saved:
-
-                st.success(
-                    "This prediction has already been saved during this session."
+                existing_save_key = (
+                    f"{selected_id}_{probability:.2f}_{ml_category}_{model_name}"
                 )
 
-            # Download prediction report
+                already_saved = (
+                    existing_save_key
+                    in st.session_state.saved_existing_predictions
+                )
+
+                if st.button(
+                    "💾 Save Prediction to MySQL",
+                    key="save_existing_prediction",
+                    disabled=already_saved,
+                    use_container_width=True
+                ):
+
+                    with st.spinner("Saving prediction..."):
+
+                        saved = save_prediction_to_mysql(
+                            customer_id=selected_id,
+                            probability=probability,
+                            category=ml_category,
+                            prediction_type="Existing Customer"
+                        )
+
+                    if saved:
+
+                        st.session_state.saved_existing_predictions.add(
+                            existing_save_key
+                        )
+
+                        st.success(
+                            f"Prediction for customer {selected_id} saved successfully!"
+                        )
+
+                        st.rerun()
+
+                    else:
+
+                        st.error(
+                            "Unable to save prediction. Check database connection and terminal errors."
+                        )
+
+                if already_saved:
+
+                    st.success(
+                        "This prediction has already been saved during this session."
+                    )
+
+            # Download prediction report - available with or without MySQL
 
             prediction_report = pd.DataFrame({
                 "Metric": [
@@ -815,9 +819,6 @@ with tab2:
                 min(100, float(risk_score))
             )
 
-            # Save result in session state.
-            # This keeps the result available after Streamlit reruns.
-
             st.session_state.manual_prediction_result = {
                 "tenure": tenure,
                 "MonthlyCharges": monthly_charges,
@@ -960,68 +961,70 @@ with tab2:
         # SAVE MANUAL PREDICTION TO MYSQL
         # =====================================
 
-        st.divider()
+        if DATABASE_ENABLED:
 
-        st.subheader("Save Manual Prediction to MySQL")
+            st.divider()
 
-        manual_save_key = "|".join([
-            str(result["tenure"]),
-            str(result["MonthlyCharges"]),
-            str(result["Contract"]),
-            str(result["PaymentMethod"]),
-            str(result["InternetService"]),
-            str(result["Partner"]),
-            str(result["Dependents"]),
-            f"{probability:.2f}",
-            str(model_name)
-        ])
+            st.subheader("Save Manual Prediction to MySQL")
 
-        already_saved = (
-            manual_save_key
-            in st.session_state.saved_manual_predictions
-        )
+            manual_save_key = "|".join([
+                str(result["tenure"]),
+                str(result["MonthlyCharges"]),
+                str(result["Contract"]),
+                str(result["PaymentMethod"]),
+                str(result["InternetService"]),
+                str(result["Partner"]),
+                str(result["Dependents"]),
+                f"{probability:.2f}",
+                str(model_name)
+            ])
 
-        if st.button(
-            "💾 Save Manual Prediction to MySQL",
-            key="save_manual_prediction",
-            disabled=already_saved,
-            use_container_width=True
-        ):
-
-            with st.spinner("Saving manual prediction..."):
-
-                saved = save_prediction_to_mysql(
-                    customer_id=None,
-                    probability=probability,
-                    category=ml_category,
-                    prediction_type="Manual"
-                )
-
-            if saved:
-
-                st.session_state.saved_manual_predictions.add(
-                    manual_save_key
-                )
-
-                st.success(
-                    "Manual prediction saved successfully!"
-                )
-
-                st.rerun()
-
-            else:
-
-                st.error(
-                    "Unable to save manual prediction. Check database connection and terminal errors."
-                )
-
-        if already_saved:
-
-            st.success(
-                "This manual prediction has already been saved during this session."
+            already_saved = (
+                manual_save_key
+                in st.session_state.saved_manual_predictions
             )
 
-        # Download report
+            if st.button(
+                "💾 Save Manual Prediction to MySQL",
+                key="save_manual_prediction",
+                disabled=already_saved,
+                use_container_width=True
+            ):
+
+                with st.spinner("Saving manual prediction..."):
+
+                    saved = save_prediction_to_mysql(
+                        customer_id=None,
+                        probability=probability,
+                        category=ml_category,
+                        prediction_type="Manual"
+                    )
+
+                if saved:
+
+                    st.session_state.saved_manual_predictions.add(
+                        manual_save_key
+                    )
+
+                    st.success(
+                        "Manual prediction saved successfully!"
+                    )
+
+                    st.rerun()
+
+                else:
+
+                    st.error(
+                        "Unable to save manual prediction. Check database connection and terminal errors."
+                    )
+
+            if already_saved:
+
+                st.success(
+                    "This manual prediction has already been saved during this session."
+                )
+
+        # Download report - available with or without MySQL
 
         result_df = pd.DataFrame({
             "Metric": [

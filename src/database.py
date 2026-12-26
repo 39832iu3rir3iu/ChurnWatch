@@ -22,7 +22,7 @@ def get_setting(key, default=None):
 
     value = os.getenv(key)
 
-    if value:
+    if value is not None and str(value).strip():
         return value
 
     try:
@@ -31,7 +31,24 @@ def get_setting(key, default=None):
         return default
 
 
+def is_database_configured():
+    """Check whether the required database settings are available."""
+
+    required_keys = [
+        "DB_USER",
+        "DB_PASSWORD",
+        "DB_NAME"
+    ]
+
+    return all(
+        get_setting(key) is not None
+        and str(get_setting(key)).strip() != ""
+        for key in required_keys
+    )
+
+
 def get_database_engine():
+    """Create and return the MySQL database engine."""
 
     db_user = get_setting("DB_USER")
     db_password = get_setting("DB_PASSWORD")
@@ -83,6 +100,7 @@ def test_connection():
         print("MySQL Connection Successful!")
         print("MySQL Version:", version)
 
+        engine.dispose()
         return True
 
     except Exception as error:
@@ -98,12 +116,16 @@ def load_customers():
 
     engine = get_database_engine()
 
-    query = text("SELECT * FROM customers")
+    try:
+        query = text("SELECT * FROM customers")
 
-    with engine.connect() as connection:
-        df = pd.read_sql_query(query, connection)
+        with engine.connect() as connection:
+            df = pd.read_sql_query(query, connection)
 
-    return df
+        return df
+
+    finally:
+        engine.dispose()
 
 
 # =====================================
@@ -160,6 +182,9 @@ def save_prediction(
         print("Prediction Save Failed:", error)
         return False
 
+    finally:
+        engine.dispose()
+
 
 # =====================================
 # LOAD PREDICTION HISTORY
@@ -169,23 +194,27 @@ def load_prediction_history():
 
     engine = get_database_engine()
 
-    query = text("""
-        SELECT
-            prediction_id,
-            customer_id,
-            churn_probability,
-            risk_category,
-            model_name,
-            prediction_type,
-            prediction_date
-        FROM predictions
-        ORDER BY prediction_date DESC
-    """)
+    try:
+        query = text("""
+            SELECT
+                prediction_id,
+                customer_id,
+                churn_probability,
+                risk_category,
+                model_name,
+                prediction_type,
+                prediction_date
+            FROM predictions
+            ORDER BY prediction_date DESC
+        """)
 
-    with engine.connect() as connection:
-        df = pd.read_sql_query(query, connection)
+        with engine.connect() as connection:
+            df = pd.read_sql_query(query, connection)
 
-    return df
+        return df
+
+    finally:
+        engine.dispose()
 
 
 # =====================================

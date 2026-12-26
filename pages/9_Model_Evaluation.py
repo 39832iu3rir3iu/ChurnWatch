@@ -54,6 +54,7 @@ st.caption(
 st.divider()
 
 
+
 # =====================================
 # LOAD MODEL RESULTS
 # =====================================
@@ -63,7 +64,7 @@ st.subheader("Model Training Status")
 try:
 
     with st.spinner(
-        "Training Logistic Regression and Random Forest..."
+        "Training Logistic Regression and Decision Tree Ensemble..."
     ):
         evaluation = get_model_evaluation()
 
@@ -89,6 +90,7 @@ except Exception as error:
     )
 
     st.stop()
+
 
 
 # =====================================
