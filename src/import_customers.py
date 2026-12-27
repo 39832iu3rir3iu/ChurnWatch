@@ -1,118 +1,234 @@
 
 import pandas as pd
-from sqlalchemy import text
+
+from sqlalchemy import inspect, text
 
 from src.data_loader import load_raw_data
 from src.database import get_database_engine
 
 
-def import_customers():
+# =====================================
+# IBM TELCO DEMO IMPORT CONFIGURATION
+# =====================================
 
-    print("Loading customer dataset...")
+TABLE_NAME = "customers"
+BATCH_SIZE = 500
 
-    df = load_raw_data()
+TELCO_COLUMNS = [
+    "customerID",
+    "gender",
+    "SeniorCitizen",
+    "Partner",
+    "Dependents",
+    "tenure",
+    "PhoneService",
+    "MultipleLines",
+    "InternetService",
+    "OnlineSecurity",
+    "OnlineBackup",
+    "DeviceProtection",
+    "TechSupport",
+    "StreamingTV",
+    "StreamingMovies",
+    "Contract",
+    "PaperlessBilling",
+    "PaymentMethod",
+    "MonthlyCharges",
+    "TotalCharges",
+    "Churn"
+]
 
-    print("CSV Records:", len(df))
 
-    # Convert TotalCharges to numeric
+# =====================================
+# VALIDATE DEMO DATASET
+# =====================================
+
+def validate_telco_dataset(df):
+
+    if not isinstance(df, pd.DataFrame):
+        raise TypeError("Loaded data must be a pandas DataFrame.")
+
+    if df.empty:
+        raise ValueError("The demo dataset is empty.")
+
+    missing_columns = [
+        column
+        for column in TELCO_COLUMNS
+        if column not in df.columns
+    ]
+
+    if missing_columns:
+        raise ValueError(
+            "This importer supports only the IBM Telco demo dataset. "
+            f"Missing columns: {missing_columns}"
+        )
+
+    df = df[TELCO_COLUMNS].copy()
+
+    df["customerID"] = (
+        df["customerID"]
+        .astype("string")
+        .str.strip()
+    )
+
+    invalid_ids = (
+        df["customerID"].isna()
+        | df["customerID"].eq("")
+    )
+
+    if invalid_ids.any():
+        raise ValueError(
+            f"{int(invalid_ids.sum())} records have missing customer IDs."
+        )
+
+    duplicate_ids = df["customerID"].duplicated(keep=False)
+
+    if duplicate_ids.any():
+        examples = (
+            df.loc[duplicate_ids, "customerID"]
+            .head(5)
+            .tolist()
+        )
+
+        raise ValueError(
+            "Duplicate customer IDs found. "
+            f"Examples: {examples}"
+        )
+
     df["TotalCharges"] = pd.to_numeric(
-        df["TotalCharges"],
+        df["TotalCharges"].replace(r"^\s*$", pd.NA, regex=True),
         errors="coerce"
     )
 
-    # Convert missing values to None
-    df = df.astype(object).where(pd.notna(df), None)
+    return df
 
-    columns = [
-        "customerID",
-        "gender",
-        "SeniorCitizen",
-        "Partner",
-        "Dependents",
-        "tenure",
-        "PhoneService",
-        "MultipleLines",
-        "InternetService",
-        "OnlineSecurity",
-        "OnlineBackup",
-        "DeviceProtection",
-        "TechSupport",
-        "StreamingTV",
-        "StreamingMovies",
-        "Contract",
-        "PaperlessBilling",
-        "PaymentMethod",
-        "MonthlyCharges",
-        "TotalCharges",
-        "Churn"
-    ]
 
-    column_names = ", ".join(
-        f"`{col}`" for col in columns
-    )
+# =====================================
+# IMPORT IBM TELCO DEMO CUSTOMERS
+# =====================================
 
-    placeholders = ", ".join(
-        f":{col}" for col in columns
-    )
+def import_customers():
 
-    update_columns = ", ".join(
-        f"`{col}` = VALUES(`{col}`)"
-        for col in columns
-        if col != "customerID"
-    )
+    print("\n========== IBM TELCO DEMO IMPORT ==========")
 
-    query = text(f"""
-        INSERT INTO customers ({column_names})
-        VALUES ({placeholders})
-        ON DUPLICATE KEY UPDATE
-        {update_columns}
-    """)
-
-    engine = get_database_engine()
+    engine = None
 
     try:
-        records = []
+        print("\nLoading demo dataset...")
 
-        for row in df[columns].to_dict(orient="records"):
+        df = load_raw_data()
 
-            clean_row = {}
+        df = validate_telco_dataset(df)
 
-            for key, value in row.items():
-                if hasattr(value, "item"):
-                    value = value.item()
+        print("Validated CSV records:", len(df))
 
-                clean_row[key] = value
+        # Convert missing values to SQL NULL.
+        records = (
+            df.astype(object)
+            .where(df.notna(), None)
+            .to_dict(orient="records")
+        )
 
-            records.append(clean_row)
+        engine = get_database_engine()
 
-        # Import records in batches
+        if engine is None:
+            raise RuntimeError(
+                "Unable to create database connection."
+            )
+
+        # Confirm that the demo table already exists.
+        if not inspect(engine).has_table(TABLE_NAME):
+            raise RuntimeError(
+                f"Table '{TABLE_NAME}' does not exist. "
+                "Create the IBM Telco demo table before importing."
+            )
+
+        # Confirm that the table has the required columns.
+        existing_columns = {
+            column["name"]
+            for column in inspect(engine).get_columns(TABLE_NAME)
+        }
+
+        missing_table_columns = [
+            column
+            for column in TELCO_COLUMNS
+            if column not in existing_columns
+        ]
+
+        if missing_table_columns:
+            raise RuntimeError(
+                "The customers table is missing required columns: "
+                f"{missing_table_columns}"
+            )
+
+        column_names = ", ".join(
+            f"`{column}`"
+            for column in TELCO_COLUMNS
+        )
+
+        placeholders = ", ".join(
+            f":{column}"
+            for column in TELCO_COLUMNS
+        )
+
+        update_columns = ", ".join(
+            f"`{column}` = VALUES(`{column}`)"
+            for column in TELCO_COLUMNS
+            if column != "customerID"
+        )
+
+        query = text(
+            f"""
+            INSERT INTO `{TABLE_NAME}` ({column_names})
+            VALUES ({placeholders})
+            ON DUPLICATE KEY UPDATE
+            {update_columns}
+            """
+        )
+
+        print("\nImporting records...")
+
         with engine.begin() as connection:
 
-            batch_size = 500
+            for start in range(0, len(records), BATCH_SIZE):
 
-            for start in range(0, len(records), batch_size):
-                batch = records[start:start + batch_size]
+                batch = records[start:start + BATCH_SIZE]
 
                 connection.execute(query, batch)
 
-            result = connection.execute(
-                text("SELECT COUNT(*) FROM customers")
-            )
+                processed = min(
+                    start + BATCH_SIZE,
+                    len(records)
+                )
 
-            total_records = result.scalar()
+                print(
+                    f"Processed {processed} / {len(records)} records"
+                )
 
-        print("\nCustomer Import Successful!")
-        print("CSV Records:", len(df))
-        print("Database Records:", total_records)
+            total_records = connection.execute(
+                text(f"SELECT COUNT(*) FROM `{TABLE_NAME}`")
+            ).scalar_one()
+
+        print("\nImport completed successfully!")
+        print("CSV records:", len(df))
+        print("Database records:", total_records)
 
     except Exception as error:
 
         print("\nCustomer Import Failed!")
-        print("Error:", error)
+        print("Reason:", str(error))
+
+        raise
 
     finally:
-        engine.dispose()
 
+        if engine is not None:
+            engine.dispose()
+
+
+# =====================================
+# SCRIPT EXECUTION
+# =====================================
 
 if __name__ == "__main__":
     import_customers()

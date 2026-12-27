@@ -1,158 +1,841 @@
 
+from pathlib import Path
+import re
+
 import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
-import os
 
 
-# Load cleaned dataset
-df = pd.read_csv("data/processed/cleaned_telco_churn.csv")
+# =====================================
+# CONFIGURATION
+# =====================================
 
+BASE_DIR = Path(__file__).resolve().parent.parent
 
-# Create output directory
-os.makedirs("reports/figures", exist_ok=True)
+DEFAULT_OUTPUT_DIR = (
+    BASE_DIR / "reports" / "figures"
+)
 
 sns.set_theme(style="whitegrid")
 
 
-print("\n========== EXPLORATORY DATA ANALYSIS ==========")
+# =====================================
+# COMMON HELPERS
+# =====================================
 
-# 1. Dataset Overview
-print("\nDataset Shape:", df.shape)
+def safe_filename(value):
+    """Convert column names into safe filenames."""
 
-print("\nChurn Distribution:")
-print(df["Churn"].value_counts())
+    value = str(value).strip().lower()
 
-print("\nChurn Percentage:")
-print(df["Churn"].value_counts(normalize=True) * 100)
+    value = re.sub(
+        r"[^a-z0-9]+",
+        "_",
+        value
+    )
 
-
-# 2. Overall Churn Distribution
-plt.figure(figsize=(7, 5))
-
-sns.countplot(data=df, x="Churn")
-
-plt.title("Customer Churn Distribution")
-plt.xlabel("Customer Churn")
-plt.ylabel("Number of Customers")
-
-plt.savefig("reports/figures/churn_distribution.png")
-plt.show()
+    return value.strip("_") or "column"
 
 
-# 3. Gender vs Churn
-plt.figure(figsize=(7, 5))
+def normalize_label(value):
+    """Normalize target labels."""
 
-sns.countplot(data=df, x="gender", hue="Churn")
+    if pd.isna(value):
+        return None
 
-plt.title("Gender vs Customer Churn")
-plt.xlabel("Gender")
-plt.ylabel("Number of Customers")
-
-plt.savefig("reports/figures/gender_churn.png")
-plt.show()
+    return str(value).strip().casefold()
 
 
-# 4. Contract Type vs Churn
-plt.figure(figsize=(8, 5))
+def save_figure(fig, output_dir, filename):
+    """Save a chart and close its figure."""
 
-sns.countplot(data=df, x="Contract", hue="Churn")
+    output_dir = Path(output_dir)
 
-plt.title("Contract Type vs Customer Churn")
-plt.xlabel("Contract Type")
-plt.ylabel("Number of Customers")
-plt.xticks(rotation=15)
+    output_dir.mkdir(
+        parents=True,
+        exist_ok=True
+    )
 
-plt.savefig("reports/figures/contract_churn.png")
-plt.show()
+    file_path = output_dir / filename
 
+    fig.savefig(
+        file_path,
+        dpi=150,
+        bbox_inches="tight"
+    )
 
-# 5. Monthly Charges vs Churn
-plt.figure(figsize=(8, 5))
+    plt.close(fig)
 
-sns.boxplot(data=df, x="Churn", y="MonthlyCharges")
-
-plt.title("Monthly Charges vs Customer Churn")
-plt.xlabel("Customer Churn")
-plt.ylabel("Monthly Charges")
-
-plt.savefig("reports/figures/monthly_charges_churn.png")
-plt.show()
+    return file_path
 
 
-# 6. Tenure vs Churn
-plt.figure(figsize=(8, 5))
+# =====================================
+# DATASET OVERVIEW
+# =====================================
 
-sns.boxplot(data=df, x="Churn", y="tenure")
+def generate_dataset_overview(df):
+    """Generate general dataset statistics."""
 
-plt.title("Customer Tenure vs Churn")
-plt.xlabel("Customer Churn")
-plt.ylabel("Tenure (Months)")
+    if not isinstance(df, pd.DataFrame):
+        raise TypeError(
+            "Input must be a pandas DataFrame."
+        )
 
-plt.savefig("reports/figures/tenure_churn.png")
-plt.show()
+    if df.empty:
+        raise ValueError(
+            "Dataset is empty."
+        )
 
+    numeric_columns = df.select_dtypes(
+        include="number"
+    ).columns.tolist()
 
-# 7. Payment Method vs Churn
-plt.figure(figsize=(10, 5))
+    categorical_columns = df.select_dtypes(
+        include=["object", "category", "bool", "string"]
+    ).columns.tolist()
 
-sns.countplot(data=df, x="PaymentMethod", hue="Churn")
-
-plt.title("Payment Method vs Customer Churn")
-plt.xlabel("Payment Method")
-plt.ylabel("Number of Customers")
-plt.xticks(rotation=20)
-
-plt.savefig("reports/figures/payment_method_churn.png")
-plt.show()
-
-
-# 8. Internet Service vs Churn
-plt.figure(figsize=(8, 5))
-
-sns.countplot(data=df, x="InternetService", hue="Churn")
-
-plt.title("Internet Service vs Customer Churn")
-plt.xlabel("Internet Service")
-plt.ylabel("Number of Customers")
-
-plt.savefig("reports/figures/internet_service_churn.png")
-plt.show()
-
-
-# 9. Average Monthly Charges by Churn
-print("\nAverage Monthly Charges by Churn:")
-print(df.groupby("Churn")["MonthlyCharges"].mean())
-
-
-# 10. Average Tenure by Churn
-print("\nAverage Tenure by Churn:")
-print(df.groupby("Churn")["tenure"].mean())
+    return {
+        "shape": df.shape,
+        "records": len(df),
+        "columns": len(df.columns),
+        "missing_values": int(
+            df.isna().sum().sum()
+        ),
+        "duplicate_records": int(
+            df.duplicated().sum()
+        ),
+        "numeric_columns": numeric_columns,
+        "categorical_columns": categorical_columns,
+        "data_types": df.dtypes.astype(str).to_dict(),
+        "numeric_summary": (
+            df[numeric_columns].describe()
+            if numeric_columns
+            else pd.DataFrame()
+        )
+    }
 
 
-# 11. Contract-wise Churn Percentage
-print("\nContract-wise Churn Percentage:")
+# =====================================
+# TARGET VALIDATION
+# =====================================
 
-contract_churn = pd.crosstab(
-    df["Contract"],
-    df["Churn"],
-    normalize="index"
-) * 100
+def validate_target(
+    df,
+    target_column=None,
+    positive_label=None
+):
+    """
+    Validate a confirmed binary target.
 
-print(contract_churn)
+    Churn-specific analysis is not assumed.
+    """
+
+    if (
+        not target_column
+        or target_column not in df.columns
+    ):
+        return None
+
+    normalized = df[target_column].map(
+        normalize_label
+    )
+
+    classes = normalized.dropna().unique()
+
+    if len(classes) != 2:
+        return None
+
+    if positive_label is not None:
+
+        positive_value = normalize_label(
+            positive_label
+        )
+
+        if positive_value not in classes:
+            return None
+
+    return {
+        "column": target_column,
+        "classes": list(classes),
+        "positive_label": positive_label
+    }
 
 
-# 12. Payment Method-wise Churn Percentage
-print("\nPayment Method-wise Churn Percentage:")
+# =====================================
+# 1. TARGET DISTRIBUTION
+# =====================================
 
-payment_churn = pd.crosstab(
-    df["PaymentMethod"],
-    df["Churn"],
-    normalize="index"
-) * 100
+def plot_target_distribution(
+    df,
+    target_column,
+    output_dir
+):
+    """Plot distribution of a confirmed target."""
 
-print(payment_churn)
+    fig, ax = plt.subplots(
+        figsize=(8, 5)
+    )
+
+    sns.countplot(
+        data=df,
+        x=target_column,
+        hue=target_column,
+        legend=False,
+        ax=ax
+    )
+
+    ax.set_title(
+        f"{target_column} Distribution"
+    )
+
+    ax.set_xlabel(target_column)
+
+    ax.set_ylabel("Number of Records")
+
+    ax.tick_params(
+        axis="x",
+        rotation=20
+    )
+
+    return save_figure(
+        fig,
+        output_dir,
+        f"{safe_filename(target_column)}_distribution.png"
+    )
 
 
-print("\n========== EDA COMPLETED ==========")
-print("All charts saved in reports/figures/")
+# =====================================
+# 2. CATEGORICAL DISTRIBUTION
+# =====================================
+
+def plot_categorical_distribution(
+    df,
+    column,
+    output_dir,
+    top_n=15
+):
+    """Plot the most frequent categories."""
+
+    counts = (
+        df[column]
+        .fillna("Missing")
+        .astype(str)
+        .value_counts()
+        .head(top_n)
+        .sort_values(ascending=True)
+    )
+
+    if counts.empty:
+        return None
+
+    fig, ax = plt.subplots(
+        figsize=(10, 6)
+    )
+
+    counts.plot(
+        kind="barh",
+        ax=ax
+    )
+
+    ax.set_title(
+        f"Distribution of {column}"
+    )
+
+    ax.set_xlabel("Number of Records")
+
+    ax.set_ylabel(column)
+
+    return save_figure(
+        fig,
+        output_dir,
+        f"{safe_filename(column)}_distribution.png"
+    )
+
+
+# =====================================
+# 3. NUMERIC DISTRIBUTION
+# =====================================
+
+def plot_numeric_distribution(
+    df,
+    column,
+    output_dir
+):
+    """Plot histogram for a numeric column."""
+
+    values = pd.to_numeric(
+        df[column],
+        errors="coerce"
+    ).dropna()
+
+    if values.empty:
+        return None
+
+    fig, ax = plt.subplots(
+        figsize=(8, 5)
+    )
+
+    sns.histplot(
+        values,
+        kde=len(values) > 1,
+        ax=ax
+    )
+
+    ax.set_title(
+        f"Distribution of {column}"
+    )
+
+    ax.set_xlabel(column)
+
+    ax.set_ylabel("Frequency")
+
+    return save_figure(
+        fig,
+        output_dir,
+        f"{safe_filename(column)}_histogram.png"
+    )
+
+
+# =====================================
+# 4. NUMERIC VS TARGET
+# =====================================
+
+def plot_numeric_vs_target(
+    df,
+    numeric_column,
+    target_column,
+    output_dir
+):
+    """Compare numeric values across target classes."""
+
+    plot_df = df[
+        [numeric_column, target_column]
+    ].copy()
+
+    plot_df[numeric_column] = pd.to_numeric(
+        plot_df[numeric_column],
+        errors="coerce"
+    )
+
+    plot_df = plot_df.dropna()
+
+    if plot_df.empty:
+        return None
+
+    if plot_df[target_column].nunique() != 2:
+        return None
+
+    fig, ax = plt.subplots(
+        figsize=(9, 5)
+    )
+
+    sns.boxplot(
+        data=plot_df,
+        x=target_column,
+        y=numeric_column,
+        hue=target_column,
+        legend=False,
+        ax=ax
+    )
+
+    ax.set_title(
+        f"{numeric_column} vs {target_column}"
+    )
+
+    ax.set_xlabel(target_column)
+
+    ax.set_ylabel(numeric_column)
+
+    ax.tick_params(
+        axis="x",
+        rotation=15
+    )
+
+    return save_figure(
+        fig,
+        output_dir,
+        (
+            f"{safe_filename(numeric_column)}"
+            f"_vs_{safe_filename(target_column)}.png"
+        )
+    )
+
+
+# =====================================
+# 5. CATEGORICAL VS TARGET
+# =====================================
+
+def plot_categorical_vs_target(
+    df,
+    categorical_column,
+    target_column,
+    output_dir,
+    top_n=12
+):
+    """Compare categorical groups across target classes."""
+
+    plot_df = df[
+        [categorical_column, target_column]
+    ].copy()
+
+    plot_df[categorical_column] = (
+        plot_df[categorical_column]
+        .fillna("Missing")
+        .astype(str)
+    )
+
+    plot_df[target_column] = (
+        plot_df[target_column]
+        .astype(str)
+    )
+
+    top_categories = (
+        plot_df[categorical_column]
+        .value_counts()
+        .head(top_n)
+        .index
+    )
+
+    plot_df = plot_df[
+        plot_df[categorical_column].isin(
+            top_categories
+        )
+    ]
+
+    if plot_df.empty:
+        return None
+
+    fig, ax = plt.subplots(
+        figsize=(11, 6)
+    )
+
+    sns.countplot(
+        data=plot_df,
+        x=categorical_column,
+        hue=target_column,
+        ax=ax
+    )
+
+    ax.set_title(
+        f"{categorical_column} vs {target_column}"
+    )
+
+    ax.set_xlabel(categorical_column)
+
+    ax.set_ylabel("Number of Records")
+
+    ax.tick_params(
+        axis="x",
+        rotation=25
+    )
+
+    ax.legend(
+        title=target_column
+    )
+
+    return save_figure(
+        fig,
+        output_dir,
+        (
+            f"{safe_filename(categorical_column)}"
+            f"_vs_{safe_filename(target_column)}.png"
+        )
+    )
+
+
+# =====================================
+# 6. GROUP ANALYSIS
+# =====================================
+
+def generate_group_analysis(
+    df,
+    target_column,
+    positive_label
+):
+    """
+    Generate positive-target percentages by category.
+
+    Only works with a confirmed binary target.
+    """
+
+    if (
+        not target_column
+        or target_column not in df.columns
+        or positive_label is None
+    ):
+        return {}
+
+    normalized_target = df[
+        target_column
+    ].map(normalize_label)
+
+    classes = normalized_target.dropna().unique()
+
+    positive_value = normalize_label(
+        positive_label
+    )
+
+    if (
+        len(classes) != 2
+        or positive_value not in classes
+    ):
+        return {}
+
+    valid_mask = normalized_target.notna()
+
+    analysis_df = df.loc[
+        valid_mask
+    ].copy()
+
+    analysis_df["_positive_target"] = (
+        normalized_target.loc[valid_mask]
+        == positive_value
+    ).astype(int)
+
+    categorical_columns = analysis_df.select_dtypes(
+        include=["object", "category", "bool", "string"]
+    ).columns.tolist()
+
+    excluded = {
+        target_column,
+        "_positive_target"
+    }
+
+    categorical_columns = [
+        column
+        for column in categorical_columns
+        if column not in excluded
+        and analysis_df[column].nunique(dropna=True) <= 30
+    ]
+
+    group_results = {}
+
+    for column in categorical_columns:
+
+        grouped = (
+            analysis_df
+            .groupby(
+                column,
+                dropna=False,
+                observed=False
+            )
+            .agg(
+                Records=("_positive_target", "size"),
+                Positive_Records=("_positive_target", "sum"),
+                Positive_Rate=("_positive_target", "mean")
+            )
+            .reset_index()
+        )
+
+        grouped["Positive_Rate"] = (
+            grouped["Positive_Rate"] * 100
+        ).round(2)
+
+        group_results[column] = grouped
+
+    return group_results
+
+
+# =====================================
+# MAIN EDA FUNCTION
+# =====================================
+
+def run_eda(
+    df,
+    target_column=None,
+    positive_label=None,
+    output_dir=None,
+    max_numeric_columns=12,
+    max_categorical_columns=12
+):
+    """
+    Run generic exploratory data analysis.
+
+    Works with any tabular dataset.
+    Target-specific analysis is optional.
+
+    Returns:
+        Dictionary containing dataset overview,
+        generated chart paths and group analysis.
+    """
+
+    if not isinstance(df, pd.DataFrame):
+        raise TypeError(
+            "Input must be a pandas DataFrame."
+        )
+
+    if df.empty:
+        raise ValueError(
+            "Dataset is empty."
+        )
+
+    df = df.copy()
+
+    output_dir = (
+        Path(output_dir)
+        if output_dir is not None
+        else DEFAULT_OUTPUT_DIR
+    )
+
+    output_dir.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    overview = generate_dataset_overview(
+        df
+    )
+
+    numeric_columns = overview[
+        "numeric_columns"
+    ][:max_numeric_columns]
+
+    categorical_columns = overview[
+        "categorical_columns"
+    ][:max_categorical_columns]
+
+    target_info = validate_target(
+        df,
+        target_column,
+        positive_label
+    )
+
+    chart_paths = []
+
+    # ---------------------------------
+    # Target distribution
+    # ---------------------------------
+
+    if target_info is not None:
+
+        path = plot_target_distribution(
+            df,
+            target_column,
+            output_dir
+        )
+
+        if path:
+            chart_paths.append(path)
+
+    # ---------------------------------
+    # Numeric distributions
+    # ---------------------------------
+
+    for column in numeric_columns:
+
+        path = plot_numeric_distribution(
+            df,
+            column,
+            output_dir
+        )
+
+        if path:
+            chart_paths.append(path)
+
+    # ---------------------------------
+    # Categorical distributions
+    # ---------------------------------
+
+    for column in categorical_columns:
+
+        if column == target_column:
+            continue
+
+        path = plot_categorical_distribution(
+            df,
+            column,
+            output_dir
+        )
+
+        if path:
+            chart_paths.append(path)
+
+    # ---------------------------------
+    # Target comparisons
+    # ---------------------------------
+
+    if target_info is not None:
+
+        for column in numeric_columns:
+
+            if column == target_column:
+                continue
+
+            path = plot_numeric_vs_target(
+                df,
+                column,
+                target_column,
+                output_dir
+            )
+
+            if path:
+                chart_paths.append(path)
+
+        for column in categorical_columns:
+
+            if column == target_column:
+                continue
+
+            path = plot_categorical_vs_target(
+                df,
+                column,
+                target_column,
+                output_dir
+            )
+
+            if path:
+                chart_paths.append(path)
+
+    # ---------------------------------
+    # Group analysis
+    # ---------------------------------
+
+    group_analysis = {}
+
+    if target_info is not None:
+
+        group_analysis = generate_group_analysis(
+            df,
+            target_column,
+            positive_label
+        )
+
+    return {
+        "overview": overview,
+        "target_info": target_info,
+        "chart_paths": chart_paths,
+        "group_analysis": group_analysis,
+        "output_directory": str(output_dir),
+        "charts_generated": len(chart_paths)
+    }
+
+
+# =====================================
+# STANDALONE EXECUTION
+# =====================================
+
+if __name__ == "__main__":
+
+    from src.data_loader import load_data
+
+    print(
+        "\n========== EXPLORATORY DATA ANALYSIS =========="
+    )
+
+    try:
+
+        # Default standalone execution uses the demo dataset.
+        df = load_data(
+            source="csv"
+        )
+
+        # Use the demo target only when it exists.
+        target_column = (
+            "Churn"
+            if "Churn" in df.columns
+            else None
+        )
+
+        positive_label = None
+
+        if target_column:
+
+            labels = (
+                df[target_column]
+                .dropna()
+                .astype(str)
+                .str.strip()
+                .unique()
+            )
+
+            known_positive_labels = [
+                "Yes",
+                "yes",
+                "Churned",
+                "churned",
+                "True",
+                "true",
+                "1"
+            ]
+
+            for label in known_positive_labels:
+
+                if any(
+                    normalize_label(value)
+                    == normalize_label(label)
+                    for value in labels
+                ):
+                    positive_label = label
+                    break
+
+        result = run_eda(
+            df=df,
+            target_column=target_column,
+            positive_label=positive_label
+        )
+
+        overview = result["overview"]
+
+        print(
+            "\nDataset Shape:",
+            overview["shape"]
+        )
+
+        print(
+            "\nMissing Values:",
+            overview["missing_values"]
+        )
+
+        print(
+            "\nDuplicate Records:",
+            overview["duplicate_records"]
+        )
+
+        print(
+            "\nNumeric Columns:",
+            overview["numeric_columns"]
+        )
+
+        print(
+            "\nCategorical Columns:",
+            overview["categorical_columns"]
+        )
+
+        if result["target_info"]:
+
+            print(
+                "\nTarget Distribution:"
+            )
+
+            print(
+                df[target_column].value_counts(
+                    dropna=False
+                )
+            )
+
+        else:
+
+            print(
+                "\nTarget-specific analysis unavailable."
+            )
+
+        print(
+            "\nCharts Generated:",
+            result["charts_generated"]
+        )
+
+        print(
+            "\nCharts saved in:",
+            result["output_directory"]
+        )
+
+        print(
+            "\n========== EDA COMPLETED =========="
+        )
+
+    except Exception as error:
+
+        print(
+            f"\nEDA failed: {error}"
+        )

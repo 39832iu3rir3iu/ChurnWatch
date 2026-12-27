@@ -2,39 +2,87 @@
 import pandas as pd
 
 
+# =====================================
+# SAFE VALUE HELPERS
+# =====================================
+
+def get_value(customer, column, default=None):
+    """Safely retrieve a customer attribute."""
+
+    if customer is None:
+        return default
+
+    try:
+        if isinstance(customer, pd.Series):
+            value = customer.get(column, default)
+
+        elif isinstance(customer, dict):
+            value = customer.get(column, default)
+
+        else:
+            value = getattr(customer, column, default)
+
+        if pd.isna(value):
+            return default
+
+        return value
+
+    except (TypeError, ValueError):
+        return default
+
+
+def to_number(value):
+    """Convert a value to numeric safely."""
+
+    try:
+        result = pd.to_numeric(
+            pd.Series([value]),
+            errors="coerce"
+        ).iloc[0]
+
+        return float(result) if pd.notna(result) else None
+
+    except (TypeError, ValueError):
+        return None
+
+
+# =====================================
+# GENERIC CUSTOMER RISK
+# =====================================
+
 def get_customer_risk(customer):
-    """Calculate a transparent rule-based customer risk score."""
+    """
+    Return a neutral risk score when no model probability
+    or validated domain-specific rules are supplied.
 
-    score = 0
+    This deliberately avoids assuming telecom-specific
+    risk rules for unrelated datasets.
+    """
 
-    tenure = pd.to_numeric(
-        pd.Series([customer["tenure"]]),
-        errors="coerce"
-    ).iloc[0]
+    if customer is None:
+        return 0, "Unavailable"
 
-    monthly_charges = pd.to_numeric(
-        pd.Series([customer["MonthlyCharges"]]),
-        errors="coerce"
-    ).iloc[0]
+    # Do not generate an invented risk score from arbitrary
+    # columns. A trained model should provide the probability.
 
-    if pd.notna(tenure) and tenure <= 12:
-        score += 30
+    probability = get_value(
+        customer,
+        "churn_probability"
+    )
 
-    if customer["Contract"] == "Month-to-month":
-        score += 30
+    probability = to_number(probability)
 
-    if customer["PaymentMethod"] == "Electronic check":
-        score += 20
+    if probability is None:
+        return 0, "Unavailable"
 
-    if customer["InternetService"] == "Fiber optic":
-        score += 10
+    if not 0 <= probability <= 1:
+        return 0, "Unavailable"
 
-    if pd.notna(monthly_charges) and monthly_charges > 70:
-        score += 10
+    score = round(probability * 100)
 
-    if score <= 30:
+    if score < 35:
         category = "Low"
-    elif score <= 60:
+    elif score < 65:
         category = "Medium"
     else:
         category = "High"
@@ -42,49 +90,111 @@ def get_customer_risk(customer):
     return score, category
 
 
+# =====================================
+# GENERIC RETENTION RECOMMENDATIONS
+# =====================================
+
 def get_retention_recommendations(customer):
-    """Generate recommendations based on customer attributes."""
+    """
+    Generate general recommendations.
+
+    These are broad suggestions, not predictions or
+    confirmed causes of customer churn.
+    """
+
+    if customer is None:
+        return [
+            "Customer information is unavailable. "
+            "Review the customer record before taking action."
+        ]
 
     recommendations = []
 
-    tenure = pd.to_numeric(
-        pd.Series([customer["tenure"]]),
-        errors="coerce"
-    ).iloc[0]
+    # Check for missing information.
 
-    monthly_charges = pd.to_numeric(
-        pd.Series([customer["MonthlyCharges"]]),
-        errors="coerce"
-    ).iloc[0]
+    available_values = [
+        value
+        for value in customer.values()
+        if pd.notna(value)
+    ] if isinstance(customer, pd.Series) else (
+        [
+            value
+            for value in customer.values()
+            if pd.notna(value)
+        ] if isinstance(customer, dict) else []
+    )
 
-    if customer["Contract"] == "Month-to-month":
-        recommendations.append(
-            "Offer suitable long-term contract options."
-        )
+    if not available_values:
+        return [
+            "Customer information is incomplete. "
+            "Review the available record."
+        ]
 
-    if pd.notna(tenure) and tenure <= 12:
-        recommendations.append(
-            "Provide onboarding support and early-stage engagement."
-        )
+    # Model probability, if already available.
 
-    if customer["PaymentMethod"] == "Electronic check":
-        recommendations.append(
-            "Offer convenient automatic payment options."
-        )
+    probability = to_number(
+        get_value(customer, "churn_probability")
+    )
 
-    if pd.notna(monthly_charges) and monthly_charges > 70:
-        recommendations.append(
-            "Review the customer's plan and available pricing options."
-        )
+    if probability is not None and 0 <= probability <= 1:
 
-    if customer["Dependents"] == "No":
-        recommendations.append(
-            "Explore service bundles that match the customer's needs."
-        )
+        if probability >= 0.65:
+            recommendations.append(
+                "Prioritize this customer for a retention review."
+            )
 
-    if not recommendations:
-        recommendations.append(
-            "Continue regular engagement and monitor customer satisfaction."
-        )
+        elif probability >= 0.35:
+            recommendations.append(
+                "Monitor customer engagement and review possible concerns."
+            )
+
+        else:
+            recommendations.append(
+                "Continue regular customer engagement and service monitoring."
+            )
+
+    # Generic customer engagement suggestions.
+
+    recommendations.extend([
+        "Review recent customer feedback and unresolved concerns.",
+        "Check whether the current product or service meets customer expectations.",
+        "Consider relevant support or engagement improvements.",
+        "Evaluate customer satisfaction before proposing changes."
+    ])
 
     return recommendations
+
+
+# =====================================
+# GENERIC CUSTOMER SUMMARY
+# =====================================
+
+def get_customer_summary(customer):
+    """Return a safe, generic summary of a customer record."""
+
+    if customer is None:
+        return {
+            "available": False,
+            "message": "Customer record is unavailable."
+        }
+
+    if isinstance(customer, pd.Series):
+        data = customer.to_dict()
+
+    elif isinstance(customer, dict):
+        data = customer.copy()
+
+    else:
+        raise TypeError(
+            "Customer must be a pandas Series or dictionary."
+        )
+
+    return {
+        "available": True,
+        "attributes": {
+            str(key): value
+            for key, value in data.items()
+            if pd.notna(value)
+        },
+        "attribute_count": len(data)
+    }

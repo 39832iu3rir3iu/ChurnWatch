@@ -3,7 +3,7 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 
-from src.data_loader import load_data as load_cleaned_data
+from src.dataset_manager import get_active_dataset
 
 
 # ==========================================
@@ -21,15 +21,13 @@ st.set_page_config(
 # THEME CONFIGURATION
 # ==========================================
 
+BACKGROUND = "#0E1117"
+
 COLORS = {
-    "Yes": "#F87171",
-    "No": "#2DD4BF",
-    "Male": "#60A5FA",
-    "Female": "#FBBF24",
+    "Churned": "#F87171",
+    "Retained": "#2DD4BF",
     "Primary": "#3B82F6"
 }
-
-BACKGROUND = "#0E1117"
 
 
 def style_chart(fig, height=380):
@@ -37,41 +35,25 @@ def style_chart(fig, height=380):
     fig.update_layout(
         template="plotly_dark",
         height=height,
-
         paper_bgcolor=BACKGROUND,
         plot_bgcolor=BACKGROUND,
-
-        margin=dict(
-            l=25,
-            r=25,
-            t=65,
-            b=25
-        ),
-
+        margin=dict(l=25, r=25, t=65, b=25),
         font=dict(
             family="Arial",
             size=12,
             color="#E5E7EB"
         ),
-
-        title_font=dict(
-            size=16,
-            color="#FFFFFF"
-        ),
-
+        title_font=dict(size=16, color="#FFFFFF"),
         legend_title_text="",
-
         hoverlabel=dict(
             bgcolor="#1F2937",
             font_size=12,
             font_color="#FFFFFF"
         ),
-
         xaxis=dict(
             gridcolor="#303642",
             zerolinecolor="#303642"
         ),
-
         yaxis=dict(
             gridcolor="#303642",
             zerolinecolor="#303642"
@@ -82,71 +64,90 @@ def style_chart(fig, height=380):
 
 
 # ==========================================
-# LOAD CUSTOMER DATA
+# LOAD ACTIVE DATASET
 # ==========================================
 
-@st.cache_data(ttl=300)
-def load_data():
-
-    return load_cleaned_data(source="csv")
-
-
 try:
-
-    df = load_data()
+    df, config = get_active_dataset()
 
     if df is None or df.empty:
-
-        st.warning("No customer data available.")
+        st.warning(
+            "Please select or upload a dataset from the Home page."
+        )
         st.stop()
 
 except Exception as error:
-
-    st.error(
-        f"Unable to load customer data: {error}"
-    )
-
+    st.error(f"Unable to load active dataset: {error}")
     st.stop()
+# ==========================================
+# PAGE HEADER
+# ==========================================
+
+st.title("👥 Customer Overview")
+
+dataset_name = config["dataset_name"] if config else "Uploaded Dataset"
+
+st.caption(f"Active Dataset: {dataset_name}")
+
+st.markdown(
+    "Explore dataset distribution, churn performance, "
+    "customer segments and available business metrics."
+)
+
+st.divider()
 
 
 # ==========================================
-# DATA VALIDATION
+# DATASET CONFIGURATION
 # ==========================================
 
-required_columns = [
-    "customerID",
-    "gender",
-    "Contract",
-    "Churn",
-    "tenure",
-    "MonthlyCharges"
-]
+target_column = config.get("target_column") if config else None
+category_column = config.get("category_column") if config else None
+duration_column = config.get("duration_column") if config else None
+financial_column = config.get("financial_column") if config else None
+id_column = config.get("id_column") if config else None
 
-missing_columns = [
-    col for col in required_columns
-    if col not in df.columns
-]
+has_target = (
+    config is not None
+    and config.get("has_churn_target", False)
+    and target_column is not None
+    and "_churn_flag" in df.columns
+    and df["_churn_flag"].notna().any()
+)
 
-if missing_columns:
+has_category = (
+    category_column is not None
+    and category_column in df.columns
+)
 
-    st.error(
-        f"Missing required columns: {missing_columns}"
+has_duration = (
+    duration_column is not None
+    and duration_column in df.columns
+)
+
+has_financial = (
+    financial_column is not None
+    and financial_column in df.columns
+)
+
+analysis_df = df.copy()
+
+
+# Convert optional numeric fields
+
+if has_duration:
+
+    analysis_df[duration_column] = pd.to_numeric(
+        analysis_df[duration_column],
+        errors="coerce"
     )
 
-    st.stop()
+if has_financial:
 
-
-df = df.copy()
-
-df["tenure"] = pd.to_numeric(
-    df["tenure"],
-    errors="coerce"
-)
-
-df["MonthlyCharges"] = pd.to_numeric(
-    df["MonthlyCharges"],
-    errors="coerce"
-)
+    analysis_df[financial_column] = pd.to_numeric(
+        analysis_df[financial_column],
+        errors="coerce"
+    )
 
 
 # ==========================================
@@ -154,104 +155,50 @@ df["MonthlyCharges"] = pd.to_numeric(
 # ==========================================
 
 st.sidebar.divider()
-
 st.sidebar.subheader("Dashboard Filters")
 
-st.sidebar.caption(
-    "Filter customer data by contract and gender."
-)
+filtered_df = analysis_df.copy()
 
-contract_options = sorted(
-    df["Contract"].dropna().unique().tolist()
-)
+if has_category:
 
-gender_options = sorted(
-    df["gender"].dropna().unique().tolist()
-)
+    category_options = sorted(
+        filtered_df[category_column]
+        .dropna()
+        .astype(str)
+        .unique()
+        .tolist()
+    )
 
+    selected_categories = st.sidebar.multiselect(
+        f"Filter by {category_column}",
+        options=category_options,
+        default=category_options,
+        key=f"overview_category_{config.get('dataset_key', 'default')}_{category_column}"
+    )
 
-# Initialize filter state
+    filtered_df = filtered_df[
+        filtered_df[category_column]
+        .astype(str)
+        .isin(selected_categories)
+    ]
 
-if "contract_filter" not in st.session_state:
-
-    st.session_state["contract_filter"] = contract_options
-
-if "gender_filter" not in st.session_state:
-
-    st.session_state["gender_filter"] = gender_options
-
-
-# Reset callback
-
-def reset_filters():
-
-    st.session_state["contract_filter"] = contract_options
-
-    st.session_state["gender_filter"] = gender_options
-
-
-st.sidebar.button(
-    "↻ Reset Filters",
-    use_container_width=True,
-    on_click=reset_filters
-)
-
-
-selected_contracts = st.sidebar.multiselect(
-    "Contract Type",
-    options=contract_options,
-    key="contract_filter"
-)
-
-selected_gender = st.sidebar.multiselect(
-    "Gender",
-    options=gender_options,
-    key="gender_filter"
-)
-
+st.sidebar.caption("Filters apply to the current dataset.")
 
 st.sidebar.divider()
-
-st.sidebar.caption(
-    "ChurnWatch | Customer Analytics"
-)
-
-
-# ==========================================
-# APPLY FILTERS
-# ==========================================
-
-filtered_df = df[
-    df["Contract"].isin(selected_contracts)
-    & df["gender"].isin(selected_gender)
-].copy()
-
-
-# ==========================================
-# PAGE HEADER
-# ==========================================
-
-st.title("👥 Customer Overview")
-
-st.markdown(
-    "Explore customer demographics, retention performance, "
-    "contract distribution and customer churn behaviour."
-)
-
-st.divider()
+st.sidebar.caption("ChurnWatch | Universal Analytics")
 
 
 # ==========================================
 # EMPTY FILTER HANDLING
 # ==========================================
 
-total_customers = len(filtered_df)
+total_records = len(filtered_df)
 
-if total_customers == 0:
+if total_records == 0:
 
     st.warning(
-        "No customers match the selected filters. "
-        "Please adjust your dashboard filters."
+        "No records match the selected filters. "
+        "Please adjust your filters."
     )
 
     st.stop()
@@ -261,67 +208,99 @@ if total_customers == 0:
 # KPI CALCULATIONS
 # ==========================================
 
-churned = filtered_df[
-    filtered_df["Churn"] == "Yes"
-]
+if has_target:
 
-retained = filtered_df[
-    filtered_df["Churn"] == "No"
-]
+    churned_count = int(
+        (filtered_df["_churn_flag"] == 1).sum()
+    )
 
-churn_count = len(churned)
+    retained_count = int(
+        (filtered_df["_churn_flag"] == 0).sum()
+    )
 
-retained_count = len(retained)
+    labelled_records = churned_count + retained_count
 
-churn_rate = (
-    churn_count / total_customers * 100
+    churn_rate = (
+        churned_count / labelled_records * 100
+        if labelled_records > 0 else 0
+    )
+
+    retention_rate = (
+        retained_count / labelled_records * 100
+        if labelled_records > 0 else 0
+    )
+
+else:
+
+    churned_count = None
+    retained_count = None
+    churn_rate = None
+    retention_rate = None
+
+
+average_duration = (
+    filtered_df[duration_column].mean()
+    if has_duration else None
 )
 
-retention_rate = (
-    retained_count / total_customers * 100
+average_financial = (
+    filtered_df[financial_column].mean()
+    if has_financial else None
 )
-
-average_tenure = filtered_df["tenure"].mean()
-
-average_monthly_charge = filtered_df[
-    "MonthlyCharges"
-].mean()
 
 
 # ==========================================
 # KPI CARDS
 # ==========================================
 
-st.subheader("Customer Performance")
+st.subheader("Dataset Performance")
 
-col1, col2, col3, col4 = st.columns(4)
+kpi_columns = st.columns(4)
 
-with col1:
+with kpi_columns[0]:
 
     st.metric(
-        label="Total Customers",
-        value=f"{total_customers:,}"
+        "Total Records",
+        f"{total_records:,}"
     )
 
-with col2:
+with kpi_columns[1]:
 
-    st.metric(
-        label="Active Customers",
-        value=f"{retained_count:,}"
-    )
+    if has_target:
+        st.metric(
+            "Churned Records",
+            f"{churned_count:,}"
+        )
+    else:
+        st.metric("Churned Records", "N/A")
 
-with col3:
+with kpi_columns[2]:
 
-    st.metric(
-        label="Churned Customers",
-        value=f"{churn_count:,}"
-    )
+    if has_target:
+        st.metric(
+            "Retained Records",
+            f"{retained_count:,}"
+        )
+    else:
+        st.metric("Retained Records", "N/A")
 
-with col4:
+with kpi_columns[3]:
 
-    st.metric(
-        label="Churn Rate",
-        value=f"{churn_rate:.2f}%"
+    if has_target:
+        st.metric(
+            "Churn Rate",
+            f"{churn_rate:.2f}%"
+        )
+    else:
+        st.metric("Churn Rate", "N/A")
+
+
+if not has_target:
+
+    st.info(
+        "A valid binary target column is not configured. "
+        "Dataset overview and available field analysis are shown, "
+        "but churn-specific metrics are unavailable."
     )
 
 
@@ -333,44 +312,43 @@ st.divider()
 # ==========================================
 
 tab1, tab2, tab3, tab4 = st.tabs([
-    "📊 Customer Distribution",
+    "📊 Dataset Distribution",
     "📉 Churn Analysis",
-    "⏳ Tenure Analysis",
-    "📋 Customer Records"
+    "⏳ Duration Analysis",
+    "📋 Records"
 ])
 
 
 # ==========================================
-# TAB 1: CUSTOMER DISTRIBUTION
+# TAB 1: DATASET DISTRIBUTION
 # ==========================================
 
 with tab1:
 
-    st.subheader("Customer Demographics")
+    st.subheader("Dataset Distribution")
 
-    col1, col2 = st.columns(2)
+    if has_category:
 
-    # Contract Distribution
-
-    with col1:
-
-        contract_data = (
-            filtered_df["Contract"]
+        category_data = (
+            filtered_df[category_column]
+            .astype(str)
             .value_counts()
-            .rename_axis("Contract")
-            .reset_index(name="Customers")
+            .rename_axis(category_column)
+            .reset_index(name="Records")
         )
 
         fig1 = px.pie(
-            contract_data,
-            names="Contract",
-            values="Customers",
+            category_data,
+            names=category_column,
+            values="Records",
             hole=0.55,
-            title="Customer Distribution by Contract",
+            title=f"Distribution by {category_column}",
             color_discrete_sequence=[
                 "#3B82F6",
                 "#14B8A6",
-                "#F59E0B"
+                "#F59E0B",
+                "#A78BFA",
+                "#F87171"
             ]
         )
 
@@ -385,55 +363,21 @@ with tab1:
             use_container_width=True
         )
 
-    # Gender Distribution
+        st.subheader("Category Summary")
 
-    with col2:
-
-        gender_data = (
-            filtered_df["gender"]
-            .value_counts()
-            .rename_axis("Gender")
-            .reset_index(name="Customers")
+        st.dataframe(
+            category_data,
+            use_container_width=True,
+            hide_index=True
         )
 
-        fig2 = px.bar(
-            gender_data,
-            x="Gender",
-            y="Customers",
-            color="Gender",
-            title="Customer Distribution by Gender",
-            text_auto=True,
-            color_discrete_map={
-                "Male": COLORS["Male"],
-                "Female": COLORS["Female"]
-            }
+    else:
+
+        st.info(
+            "No category column is configured. "
+            "Select a category field in the Dataset Manager "
+            "to enable distribution analysis."
         )
-
-        fig2.update_traces(
-            textposition="outside",
-            textfont_color="white"
-        )
-
-        st.plotly_chart(
-            style_chart(fig2),
-            use_container_width=True
-        )
-
-    st.divider()
-
-    st.subheader("Demographic Summary")
-
-    col1, col2 = st.columns(2)
-
-    col1.metric(
-        "Male Customers",
-        f"{(filtered_df['gender'] == 'Male').sum():,}"
-    )
-
-    col2.metric(
-        "Female Customers",
-        f"{(filtered_df['gender'] == 'Female').sum():,}"
-    )
 
 
 # ==========================================
@@ -442,237 +386,312 @@ with tab1:
 
 with tab2:
 
-    st.subheader("Customer Churn Performance")
+    st.subheader("Churn / Dropout Performance")
 
-    col1, col2 = st.columns(2)
-
-    # Churn Distribution
-
-    with col1:
+    if has_target:
 
         churn_data = (
-            filtered_df["Churn"]
+            filtered_df["_churn_status"]
+            .dropna()
             .value_counts()
-            .rename_axis("Churn Status")
-            .reset_index(name="Customers")
+            .rename_axis("Status")
+            .reset_index(name="Records")
         )
 
-        fig3 = px.pie(
-            churn_data,
-            names="Churn Status",
-            values="Customers",
-            hole=0.55,
-            title="Retained vs Churned Customers",
-            color="Churn Status",
-            color_discrete_map=COLORS
+        col1, col2 = st.columns(2)
+
+        with col1:
+
+            fig2 = px.pie(
+                churn_data,
+                names="Status",
+                values="Records",
+                hole=0.55,
+                title="Retained vs Churned",
+                color="Status",
+                color_discrete_map=COLORS
+            )
+
+            fig2.update_traces(
+                textposition="inside",
+                textinfo="percent+label",
+                textfont_color="white"
+            )
+
+            st.plotly_chart(
+                style_chart(fig2),
+                use_container_width=True
+            )
+
+        with col2:
+
+            st.metric(
+                "Retention Rate",
+                f"{retention_rate:.2f}%"
+            )
+
+            st.metric(
+                "Churn Rate",
+                f"{churn_rate:.2f}%"
+            )
+
+            st.metric(
+                "Labelled Records",
+                f"{churned_count + retained_count:,}"
+            )
+
+        if has_category:
+
+            st.divider()
+
+            st.subheader(
+                f"Churn Rate by {category_column}"
+            )
+
+            category_churn = (
+                filtered_df
+                .dropna(subset=["_churn_status"])
+                .groupby(category_column, observed=True)["_churn_flag"]
+                .mean()
+                .mul(100)
+                .reset_index(name="Churn Rate")
+            )
+
+            fig3 = px.bar(
+                category_churn,
+                x=category_column,
+                y="Churn Rate",
+                color="Churn Rate",
+                title=f"Churn Rate by {category_column}",
+                text_auto=".1f",
+                color_continuous_scale="Reds"
+            )
+
+            fig3.update_layout(
+                yaxis_title="Churn Rate (%)"
+            )
+
+            st.plotly_chart(
+                style_chart(fig3),
+                use_container_width=True
+            )
+
+    else:
+
+        st.info(
+            "Churn analysis requires a configured binary target "
+            "column. Select it from the Dataset Manager."
         )
-
-        fig3.update_traces(
-            textposition="inside",
-            textinfo="percent+label",
-            textfont_color="white"
-        )
-
-        st.plotly_chart(
-            style_chart(fig3),
-            use_container_width=True
-        )
-
-    # Contract-wise Churn
-
-    with col2:
-
-        contract_churn = pd.crosstab(
-            filtered_df["Contract"],
-            filtered_df["Churn"],
-            normalize="index"
-        ).reset_index()
-
-        contract_churn = contract_churn.melt(
-            id_vars="Contract",
-            var_name="Churn Status",
-            value_name="Churn Percentage"
-        )
-
-        fig4 = px.bar(
-            contract_churn,
-            x="Contract",
-            y="Churn Percentage",
-            color="Churn Status",
-            barmode="group",
-            title="Churn Rate by Contract",
-            color_discrete_map=COLORS
-        )
-
-        fig4.update_yaxes(
-            tickformat=".0%",
-            title="Customer Percentage"
-        )
-
-        st.plotly_chart(
-            style_chart(fig4),
-            use_container_width=True
-        )
-
-    st.divider()
-
-    st.subheader("Retention Performance")
-
-    col1, col2 = st.columns(2)
-
-    col1.metric(
-        "Customer Retention Rate",
-        f"{retention_rate:.2f}%"
-    )
-
-    col2.metric(
-        "Customer Churn Rate",
-        f"{churn_rate:.2f}%"
-    )
 
 
 # ==========================================
-# TAB 3: TENURE ANALYSIS
+# TAB 3: DURATION ANALYSIS
 # ==========================================
 
 with tab3:
 
-    st.subheader("Customer Tenure Overview")
+    st.subheader("Duration Analysis")
 
-    # Tenure Distribution
+    if has_duration:
 
-    fig5 = px.histogram(
-        filtered_df,
-        x="tenure",
-        color="Churn",
-        nbins=20,
-        barmode="overlay",
-        opacity=0.75,
-        color_discrete_map=COLORS,
-        title="Customer Tenure Distribution"
-    )
+        duration_data = filtered_df.dropna(
+            subset=[duration_column]
+        )
 
-    fig5.update_layout(
-        xaxis_title="Customer Tenure (Months)",
-        yaxis_title="Number of Customers"
-    )
+        if has_target:
 
-    st.plotly_chart(
-        style_chart(fig5, height=420),
-        use_container_width=True
-    )
+            fig4 = px.histogram(
+                duration_data,
+                x=duration_column,
+                color="_churn_status",
+                nbins=20,
+                barmode="overlay",
+                opacity=0.75,
+                color_discrete_map=COLORS,
+                title=f"Distribution by {duration_column}"
+            )
+
+        else:
+
+            fig4 = px.histogram(
+                duration_data,
+                x=duration_column,
+                nbins=20,
+                title=f"Distribution of {duration_column}",
+                color_discrete_sequence=["#3B82F6"]
+            )
+
+        fig4.update_layout(
+            xaxis_title=duration_column,
+            yaxis_title="Number of Records"
+        )
+
+        st.plotly_chart(
+            style_chart(fig4, height=420),
+            use_container_width=True
+        )
+
+        st.divider()
+
+        col1, col2 = st.columns(2)
+
+        col1.metric(
+            f"Average {duration_column}",
+            f"{average_duration:.2f}"
+            if pd.notna(average_duration)
+            else "N/A"
+        )
+
+        if has_target:
+
+            churned_duration = filtered_df.loc[
+                filtered_df["_churn_flag"] == 1,
+                duration_column
+            ].mean()
+
+            col2.metric(
+                "Average Duration of Churned Records",
+                f"{churned_duration:.2f}"
+                if pd.notna(churned_duration)
+                else "N/A"
+            )
+
+            duration_comparison = (
+                filtered_df
+                .dropna(subset=["_churn_status"])
+                .groupby("_churn_status")[duration_column]
+                .mean()
+                .reset_index()
+            )
+
+            fig5 = px.bar(
+                duration_comparison,
+                x="_churn_status",
+                y=duration_column,
+                color="_churn_status",
+                color_discrete_map=COLORS,
+                title=f"Average {duration_column} by Status",
+                text_auto=".2f"
+            )
+
+            st.plotly_chart(
+                style_chart(fig5),
+                use_container_width=True
+            )
+
+        else:
+
+            col2.metric(
+                "Duration Records",
+                f"{duration_data[duration_column].notna().sum():,}"
+            )
+
+    else:
+
+        st.info(
+            "No duration column is configured. "
+            "Select a duration or tenure field in the Dataset Manager."
+        )
+
+
+# ==========================================
+# FINANCIAL SUMMARY
+# ==========================================
+
+if has_financial:
 
     st.divider()
 
-    # Tenure KPIs
+    st.subheader("Financial Overview")
 
     col1, col2 = st.columns(2)
 
     col1.metric(
-        "Average Customer Tenure",
-        f"{average_tenure:.1f} Months"
-        if pd.notna(average_tenure)
+        f"Average {financial_column}",
+        f"{average_financial:,.2f}"
+        if pd.notna(average_financial)
         else "N/A"
     )
-
-    churned_tenure = churned["tenure"].mean()
 
     col2.metric(
-        "Average Churned Customer Tenure",
-        f"{churned_tenure:.1f} Months"
-        if pd.notna(churned_tenure)
-        else "N/A"
-    )
-
-    # Average Tenure Comparison
-
-    tenure_comparison = (
-        filtered_df.groupby("Churn")["tenure"]
-        .mean()
-        .reset_index()
-    )
-
-    fig6 = px.bar(
-        tenure_comparison,
-        x="Churn",
-        y="tenure",
-        color="Churn",
-        color_discrete_map=COLORS,
-        title="Average Tenure by Churn Status",
-        text_auto=".1f"
-    )
-
-    fig6.update_layout(
-        xaxis_title="Customer Status",
-        yaxis_title="Average Tenure (Months)"
-    )
-
-    st.plotly_chart(
-        style_chart(fig6),
-        use_container_width=True
+        f"Total {financial_column}",
+        f"{filtered_df[financial_column].sum():,.2f}"
     )
 
 
 # ==========================================
-# TAB 4: CUSTOMER RECORDS
+# TAB 4: RECORDS
 # ==========================================
 
 with tab4:
 
-    st.subheader("Customer Records")
+    st.subheader("Dataset Records")
 
     st.caption(
-        f"Displaying {total_customers:,} filtered customer records."
+        f"Displaying {total_records:,} filtered records."
+    )
+
+    display_df = filtered_df.drop(
+        columns=["_churn_flag", "_churn_status"],
+        errors="ignore"
     )
 
     st.dataframe(
-        filtered_df,
+        display_df,
         use_container_width=True,
         hide_index=True
     )
 
     st.divider()
 
-    csv_data = filtered_df.to_csv(
+    csv_data = display_df.to_csv(
         index=False
     ).encode("utf-8")
 
     st.download_button(
-        label="⬇ Download Customer Records",
+        label="⬇ Download Filtered Records",
         data=csv_data,
-        file_name="churnwatch_customer_overview.csv",
+        file_name="churnwatch_filtered_records.csv",
         mime="text/csv",
         use_container_width=True
     )
 
 
 # ==========================================
-# CUSTOMER PERFORMANCE INSIGHTS
+# BUSINESS INSIGHTS
 # ==========================================
 
 st.divider()
 
-st.header("💡 Customer Performance Insights")
+st.header("💡 Dataset Insights")
 
-insight_col1, insight_col2 = st.columns(2)
+col1, col2 = st.columns(2)
 
-with insight_col1:
-
-    st.info(
-        f"**Retention Insight**\n\n"
-        f"{retained_count:,} customers are retained, "
-        f"representing {retention_rate:.2f}% "
-        f"of the selected customer base."
-    )
-
-with insight_col2:
+with col1:
 
     st.info(
-        f"**Churn Insight**\n\n"
-        f"{churn_count:,} customers have churned, "
-        f"representing {churn_rate:.2f}% "
-        f"of the selected customer base."
+        f"**Dataset Summary**\n\n"
+        f"The selected dataset contains {total_records:,} records "
+        f"and {len(display_df.columns)} columns."
     )
+
+with col2:
+
+    if has_target:
+
+        st.info(
+            f"**Churn Summary**\n\n"
+            f"{churned_count:,} records are labelled as churned, "
+            f"representing {churn_rate:.2f}% of labelled records."
+        )
+
+    else:
+
+        st.info(
+            "**Churn Summary**\n\n"
+            "Churn insights are unavailable because a valid "
+            "binary target column has not been configured."
+        )
 
 
 # ==========================================
@@ -682,7 +701,7 @@ with insight_col2:
 st.divider()
 
 st.caption(
-    "ChurnWatch | Customer Churn Intelligence Platform"
+    "ChurnWatch | Universal Customer & Student Churn Intelligence Platform"
 )
 
 st.caption(

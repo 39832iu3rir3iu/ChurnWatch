@@ -3,8 +3,7 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 
-from src.data_loader import load_data as load_cleaned_data
-from src.report_generator import generate_business_report
+from src.dataset_manager import get_active_dataset
 
 
 # =====================================
@@ -16,11 +15,6 @@ st.set_page_config(
     page_icon="💡",
     layout="wide"
 )
-
-
-# =====================================
-# CHART THEME
-# =====================================
 
 CHART_TEMPLATE = "plotly_white"
 
@@ -35,7 +29,6 @@ COLORS = {
 
 
 def style_chart(fig, height=400):
-
     fig.update_layout(
         template=CHART_TEMPLATE,
         height=height,
@@ -43,170 +36,162 @@ def style_chart(fig, height=400):
         title_font_size=17,
         legend_title_text=""
     )
-
     return fig
 
 
-# =====================================
-# LOAD DATA
-# =====================================
-
-@st.cache_data(ttl=300)
-def load_data():
-
-    return load_cleaned_data(source="csv")
+def is_numeric(df, column):
+    return (
+        column is not None
+        and column in df.columns
+        and pd.api.types.is_numeric_dtype(df[column])
+    )
 
 
-try:
+def make_summary(df, column, target_available):
+    aggregations = {
+        "Total_Records": (column, "size")
+    }
 
-    df = load_data()
+    if target_available:
+        aggregations["Churned_Records"] = ("_churn_flag", "sum")
 
-    if df is None or df.empty:
-        st.warning("No customer data available.")
-        st.stop()
+    result = df.groupby(
+        column,
+        dropna=False
+    ).agg(**aggregations).reset_index()
 
-except Exception as error:
+    if target_available:
+        result["Churn_Rate"] = (
+            result["Churned_Records"]
+            / result["Total_Records"].replace(0, float("nan"))
+        ) * 100
 
-    st.error(f"Database connection error: {error}")
-    st.stop()
-
-
-# =====================================
-# DATA VALIDATION
-# =====================================
-
-required_columns = [
-    "customerID",
-    "Churn",
-    "Contract",
-    "MonthlyCharges",
-    "tenure",
-    "PaymentMethod",
-    "InternetService"
-]
-
-missing = [
-    col for col in required_columns
-    if col not in df.columns
-]
-
-if missing:
-
-    st.error(f"Missing required columns: {missing}")
-    st.stop()
-
-
-df = df.copy()
-
-df["MonthlyCharges"] = pd.to_numeric(
-    df["MonthlyCharges"],
-    errors="coerce"
-)
-
-df["tenure"] = pd.to_numeric(
-    df["tenure"],
-    errors="coerce"
-)
-
-df["Churn"] = (
-    df["Churn"]
-    .astype(str)
-    .str.strip()
-)
-
-df = df.dropna(
-    subset=[
-        "customerID",
-        "Churn",
-        "MonthlyCharges",
-        "tenure"
-    ]
-)
-
-df = df[
-    df["Churn"].isin(["Yes", "No"])
-]
-
-if df.empty:
-    st.warning("No valid customer records available.")
-    st.stop()
+    return result
 
 
 # =====================================
-# HEADER
+# LOAD ACTIVE DATASET
 # =====================================
 
 st.title("💡 Business Intelligence & Insights")
 
+try:
+    df, config = get_active_dataset()
+
+except Exception as error:
+    st.error(f"Unable to load active dataset: {error}")
+    st.stop()
+
+if df is None or df.empty:
+    st.warning("Please select a dataset from the Home page first.")
+    st.stop()
+
+if config is None:
+    st.error("Dataset configuration is unavailable. Please reselect your dataset.")
+    st.stop()
+
+df = df.copy()
+
+dataset_name = config.get("dataset_name", "Active Dataset")
+dataset_key = config.get("dataset_key", "default")
+
+target_column = config.get("target_column")
+id_column = config.get("id_column")
+category_column = config.get("category_column")
+duration_column = config.get("duration_column")
+financial_column = config.get("financial_column")
+
+has_churn_target = (
+    config.get("has_churn_target", False)
+    and target_column is not None
+    and target_column in df.columns
+    and "_churn_flag" in df.columns
+    and df["_churn_flag"].notna().any()
+)
+
+# Only labelled records are used for churn-specific analysis.
+if has_churn_target:
+    churn_df = df[df["_churn_flag"].notna()].copy()
+else:
+    churn_df = df.copy()
+
+if churn_df.empty:
+    st.warning("No valid records are available for analysis.")
+    st.stop()
+
+st.caption(f"Active Dataset: {dataset_name}")
+st.caption(f"Total Dataset Records: {len(df):,}")
+
 st.write(
-    "Transform customer data into actionable business insights. "
-    "Analyze revenue exposure, churn patterns, customer retention "
-    "and potential business improvement opportunities."
+    "Explore business performance, customer behaviour, "
+    "value distribution and retention patterns using the "
+    "currently selected dataset."
 )
 
 st.divider()
 
 
 # =====================================
-# SIDEBAR FILTERS
+# DYNAMIC FILTERS
 # =====================================
 
 st.sidebar.header("Business Analysis Filters")
 
-contract_options = sorted(
-    df["Contract"].dropna().unique().tolist()
-)
+filtered_df = churn_df.copy()
 
-internet_options = sorted(
-    df["InternetService"].dropna().unique().tolist()
-)
+filter_columns = []
 
-payment_options = sorted(
-    df["PaymentMethod"].dropna().unique().tolist()
-)
+if category_column and category_column in churn_df.columns:
+    filter_columns.append(category_column)
 
+for column in churn_df.select_dtypes(
+    include=["object", "category", "bool"]
+).columns:
 
-if st.sidebar.button(
-    "Reset Filters",
-    use_container_width=True
-):
+    if column in filter_columns or column in {
+        target_column,
+        id_column,
+        "_churn_flag",
+        "_churn_status"
+    }:
+        continue
 
-    st.session_state["bi_contract"] = contract_options
-    st.session_state["bi_internet"] = internet_options
-    st.session_state["bi_payment"] = payment_options
+    if churn_df[column].nunique(dropna=True) <= 30:
+        filter_columns.append(column)
 
+filter_columns = filter_columns[:4]
 
-selected_contracts = st.sidebar.multiselect(
-    "Contract Type",
-    contract_options,
-    default=contract_options,
-    key="bi_contract"
-)
+for column in filter_columns:
 
-selected_internet = st.sidebar.multiselect(
-    "Internet Service",
-    internet_options,
-    default=internet_options,
-    key="bi_internet"
-)
+    options = sorted(
+        churn_df[column].dropna().unique().tolist(),
+        key=str
+    )
 
-selected_payments = st.sidebar.multiselect(
-    "Payment Method",
-    payment_options,
-    default=payment_options,
-    key="bi_payment"
-)
+    key = f"bi_filter_{dataset_key}_{column}"
 
+    selected = st.sidebar.multiselect(
+        column,
+        options=options,
+        default=options,
+        key=key
+    )
 
-filtered_df = df[
-    df["Contract"].isin(selected_contracts)
-    & df["InternetService"].isin(selected_internet)
-    & df["PaymentMethod"].isin(selected_payments)
-].copy()
+    filtered_df = filtered_df[
+        filtered_df[column].isin(selected)
+    ]
 
+if st.sidebar.button("Reset Filters", use_container_width=True):
+
+    for column in filter_columns:
+        st.session_state.pop(
+            f"bi_filter_{dataset_key}_{column}",
+            None
+        )
+
+    st.rerun()
 
 if filtered_df.empty:
-
     st.warning("No records match the selected filters.")
     st.stop()
 
@@ -215,32 +200,52 @@ if filtered_df.empty:
 # BUSINESS METRICS
 # =====================================
 
-total_customers = len(filtered_df)
+total_records = len(filtered_df)
 
-churned = filtered_df[
-    filtered_df["Churn"] == "Yes"
+numeric_columns = [
+    column
+    for column in filtered_df.select_dtypes(include="number").columns
+    if column not in {"_churn_flag"}
 ]
 
-retained = filtered_df[
-    filtered_df["Churn"] == "No"
-]
+if is_numeric(filtered_df, financial_column):
+    value_column = financial_column
+else:
+    value_column = next(
+        (column for column in numeric_columns if column != id_column),
+        None
+    )
 
-churned_count = len(churned)
-retained_count = len(retained)
-
-total_revenue = filtered_df["MonthlyCharges"].sum()
-
-churned_revenue = churned["MonthlyCharges"].sum()
-
-retained_revenue = retained["MonthlyCharges"].sum()
-
-churn_rate = (
-    churned_count / total_customers * 100
+total_value = (
+    pd.to_numeric(filtered_df[value_column], errors="coerce").sum()
+    if value_column else None
 )
 
-retention_rate = (
-    retained_count / total_customers * 100
+average_value = (
+    pd.to_numeric(filtered_df[value_column], errors="coerce").mean()
+    if value_column else None
 )
+
+if has_churn_target:
+
+    churned = filtered_df[filtered_df["_churn_flag"] == 1]
+    retained = filtered_df[filtered_df["_churn_flag"] == 0]
+
+    churned_count = len(churned)
+    retained_count = len(retained)
+
+    churn_rate = churned_count / total_records * 100
+    retention_rate = retained_count / total_records * 100
+
+    churned_value = (
+        pd.to_numeric(churned[value_column], errors="coerce").sum()
+        if value_column else None
+    )
+
+    retained_value = (
+        pd.to_numeric(retained[value_column], errors="coerce").sum()
+        if value_column else None
+    )
 
 
 # =====================================
@@ -249,31 +254,43 @@ retention_rate = (
 
 st.subheader("Business Performance Overview")
 
-c1, c2, c3, c4 = st.columns(4)
+if has_churn_target:
 
-c1.metric(
-    "Total Monthly Charges",
-    f"${total_revenue:,.2f}"
-)
+    c1, c2, c3, c4 = st.columns(4)
 
-c2.metric(
-    "Churned Customer Charges",
-    f"${churned_revenue:,.2f}"
-)
+    c1.metric("Total Records", f"{total_records:,}")
+    c2.metric("Churned Records", f"{churned_count:,}")
+    c3.metric("Churn Rate", f"{churn_rate:.2f}%")
+    c4.metric("Retention Rate", f"{retention_rate:.2f}%")
 
-c3.metric(
-    "Churn Rate",
-    f"{churn_rate:.2f}%"
-)
+else:
 
-c4.metric(
-    "Retention Rate",
-    f"{retention_rate:.2f}%"
-)
+    c1, c2, c3, c4 = st.columns(4)
+
+    c1.metric("Total Records", f"{total_records:,}")
+    c2.metric("Total Columns", f"{len(filtered_df.columns):,}")
+
+    c3.metric(
+        f"Total {value_column}" if value_column else "Numeric Fields",
+        f"{total_value:,.2f}" if total_value is not None else f"{len(numeric_columns)}"
+    )
+
+    c4.metric(
+        f"Average {value_column}" if value_column else "Missing Values",
+        f"{average_value:,.2f}"
+        if average_value is not None
+        else f"{int(filtered_df.isna().sum().sum()):,}"
+    )
+
+if not has_churn_target:
+    st.info(
+        "No confirmed churn target is configured. "
+        "General business analytics are available, but churn-specific "
+        "metrics and recommendations are disabled."
+    )
 
 st.caption(
-    f"Analysis based on {total_customers:,} customers "
-    f"matching the selected filters."
+    f"Analysis based on {total_records:,} records matching the selected filters."
 )
 
 st.divider()
@@ -284,333 +301,416 @@ st.divider()
 # =====================================
 
 tab1, tab2, tab3, tab4, tab5 = st.tabs([
-    "💰 Revenue Analysis",
-    "📄 Contract Analysis",
-    "💳 Payment Analysis",
+    "💰 Value Analysis",
+    "📊 Category Analysis",
     "⚠️ Risk Analysis",
+    "💡 Recommendations",
     "👥 Business Records"
 ])
 
 
 # =====================================
-# TAB 1: REVENUE ANALYSIS
+# TAB 1: VALUE ANALYSIS
 # =====================================
 
 with tab1:
 
-    st.subheader("Revenue Performance")
+    st.subheader("Value and Numeric Analysis")
 
-    revenue_data = pd.DataFrame({
-        "Customer Status": [
-            "Retained",
-            "Churned"
-        ],
-        "Monthly Charges": [
-            retained_revenue,
-            churned_revenue
-        ]
-    })
+    if value_column:
 
-    col1, col2 = st.columns(2)
+        value_data = filtered_df.copy()
 
-    with col1:
-
-        fig = px.pie(
-            revenue_data,
-            names="Customer Status",
-            values="Monthly Charges",
-            hole=0.55,
-            color="Customer Status",
-            color_discrete_map={
-                "Retained": COLORS["green"],
-                "Churned": COLORS["red"]
-            },
-            title="Monthly Charges Distribution"
+        value_data[value_column] = pd.to_numeric(
+            value_data[value_column],
+            errors="coerce"
         )
 
-        st.plotly_chart(
-            style_chart(fig),
-            use_container_width=True
+        value_data = value_data.dropna(subset=[value_column])
+
+        if not value_data.empty:
+
+            col1, col2 = st.columns(2)
+
+            with col1:
+
+                fig = px.histogram(
+                    value_data,
+                    x=value_column,
+                    title=f"Distribution of {value_column}",
+                    color_discrete_sequence=[COLORS["blue"]]
+                )
+
+                st.plotly_chart(
+                    style_chart(fig),
+                    use_container_width=True
+                )
+
+            with col2:
+
+                fig = px.box(
+                    value_data,
+                    y=value_column,
+                    title=f"{value_column} Spread",
+                    color_discrete_sequence=[COLORS["purple"]]
+                )
+
+                st.plotly_chart(
+                    style_chart(fig),
+                    use_container_width=True
+                )
+
+            st.subheader("Value Summary")
+
+            summary = value_data[value_column].describe().reset_index()
+            summary.columns = ["Metric", "Value"]
+
+            st.dataframe(
+                summary,
+                use_container_width=True,
+                hide_index=True
+            )
+
+            if has_churn_target:
+
+                st.subheader("Value Associated with Customer Status")
+
+                status_values = pd.DataFrame({
+                    "Status": ["Retained", "Churned"],
+                    "Records": [retained_count, churned_count],
+                    "Value": [retained_value, churned_value]
+                })
+
+                fig = px.bar(
+                    status_values,
+                    x="Status",
+                    y="Value",
+                    color="Status",
+                    text_auto=".2s",
+                    color_discrete_map={
+                        "Retained": COLORS["green"],
+                        "Churned": COLORS["red"]
+                    },
+                    title=f"{value_column} by Customer Status"
+                )
+
+                st.plotly_chart(
+                    style_chart(fig),
+                    use_container_width=True
+                )
+
+                st.caption(
+                    "These are observed historical values, not a forecast "
+                    "of future revenue loss."
+                )
+
+        else:
+            st.info("No valid numeric values are available.")
+
+    else:
+        st.info(
+            "No suitable numeric value field is available. "
+            "Map a financial or value-related field in Dataset Manager."
         )
-
-    with col2:
-
-        revenue_summary = pd.DataFrame({
-            "Customer Status": [
-                "Retained",
-                "Churned"
-            ],
-            "Customers": [
-                retained_count,
-                churned_count
-            ]
-        })
-
-        fig = px.bar(
-            revenue_summary,
-            x="Customer Status",
-            y="Customers",
-            color="Customer Status",
-            text_auto=True,
-            color_discrete_map={
-                "Retained": COLORS["green"],
-                "Churned": COLORS["red"]
-            },
-            title="Customer Distribution"
-        )
-
-        st.plotly_chart(
-            style_chart(fig),
-            use_container_width=True
-        )
-
-    st.info(
-        f"Customers who have already churned are associated with "
-        f"${churned_revenue:,.2f} in monthly charges."
-    )
-
-    st.caption(
-        "This represents historical monthly charges associated "
-        "with churned customers. It is not a forecast of future "
-        "revenue loss."
-    )
-
-    st.subheader("Revenue Summary")
-
-    st.dataframe(
-        revenue_data,
-        use_container_width=True,
-        hide_index=True
-    )
 
 
 # =====================================
-# TAB 2: CONTRACT ANALYSIS
+# TAB 2: CATEGORY ANALYSIS
 # =====================================
 
 with tab2:
 
-    st.subheader("Contract-wise Business Performance")
+    st.subheader("Category-wise Business Performance")
 
-    contract_analysis = filtered_df.groupby(
-        "Contract",
-        dropna=False
-    ).agg(
-        Total_Customers=("customerID", "count"),
-        Churned_Customers=(
-            "Churn",
-            lambda x: (x == "Yes").sum()
-        ),
-        Monthly_Revenue=(
-            "MonthlyCharges",
-            "sum"
-        )
-    ).reset_index()
+    categorical_columns = [
+        column
+        for column in filtered_df.select_dtypes(
+            include=["object", "category", "bool"]
+        ).columns
+        if column not in {
+            target_column,
+            id_column,
+            "_churn_flag",
+            "_churn_status"
+        }
+        and filtered_df[column].nunique(dropna=True) <= 50
+    ]
 
-    contract_analysis["Churn_Rate"] = (
-        contract_analysis["Churned_Customers"]
-        / contract_analysis["Total_Customers"].replace(0, float("nan"))
-    ) * 100
+    if categorical_columns:
 
-    contract_analysis["Retention_Rate"] = (
-        100 - contract_analysis["Churn_Rate"]
-    )
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-
-        fig = px.bar(
-            contract_analysis,
-            x="Contract",
-            y="Churn_Rate",
-            color="Contract",
-            text_auto=".1f",
-            title="Churn Rate by Contract"
+        default_index = (
+            categorical_columns.index(category_column)
+            if category_column in categorical_columns
+            else 0
         )
 
-        st.plotly_chart(
-            style_chart(fig),
-            use_container_width=True
+        selected_category = st.selectbox(
+            "Select Business Category",
+            categorical_columns,
+            index=default_index,
+            key=f"bi_category_{dataset_key}"
         )
 
-    with col2:
-
-        fig = px.bar(
-            contract_analysis,
-            x="Contract",
-            y="Monthly_Revenue",
-            color="Contract",
-            text_auto=".2s",
-            title="Monthly Charges by Contract"
+        category_data = make_summary(
+            filtered_df,
+            selected_category,
+            has_churn_target
         )
 
-        st.plotly_chart(
-            style_chart(fig),
-            use_container_width=True
+        col1, col2 = st.columns(2)
+
+        with col1:
+
+            fig = px.bar(
+                category_data,
+                x=selected_category,
+                y="Total_Records",
+                color=selected_category,
+                text_auto=True,
+                title=f"Records by {selected_category}"
+            )
+
+            st.plotly_chart(
+                style_chart(fig),
+                use_container_width=True
+            )
+
+        with col2:
+
+            if has_churn_target:
+
+                fig = px.bar(
+                    category_data.sort_values(
+                        "Churn_Rate",
+                        ascending=False
+                    ),
+                    x=selected_category,
+                    y="Churn_Rate",
+                    color="Churn_Rate",
+                    text_auto=".1f",
+                    color_continuous_scale="Reds",
+                    title=f"Churn Rate by {selected_category}"
+                )
+
+                st.plotly_chart(
+                    style_chart(fig),
+                    use_container_width=True
+                )
+
+            elif value_column:
+
+                value_summary = filtered_df.groupby(
+                    selected_category,
+                    dropna=False
+                )[value_column].mean().reset_index()
+
+                fig = px.bar(
+                    value_summary,
+                    x=selected_category,
+                    y=value_column,
+                    title=f"Average {value_column} by Category"
+                )
+
+                st.plotly_chart(
+                    style_chart(fig),
+                    use_container_width=True
+                )
+
+            else:
+                st.info("No additional numeric metric is available.")
+
+        st.subheader("Category Performance Table")
+
+        st.dataframe(
+            category_data,
+            use_container_width=True,
+            hide_index=True
         )
 
-    st.subheader("Contract Performance Table")
-
-    st.dataframe(
-        contract_analysis.round(2),
-        use_container_width=True,
-        hide_index=True
-    )
+    else:
+        st.info("No suitable categorical columns are available.")
 
 
 # =====================================
-# TAB 3: PAYMENT ANALYSIS
+# TAB 3: RISK ANALYSIS
 # =====================================
 
 with tab3:
 
-    st.subheader("Payment Method Analysis")
+    st.subheader("Business Risk Indicators")
 
-    payment_analysis = filtered_df.groupby(
-        "PaymentMethod",
-        dropna=False
-    ).agg(
-        Total_Customers=("customerID", "count"),
-        Churned_Customers=(
-            "Churn",
-            lambda x: (x == "Yes").sum()
-        )
-    ).reset_index()
+    if has_churn_target:
 
-    payment_analysis["Churn_Rate"] = (
-        payment_analysis["Churned_Customers"]
-        / payment_analysis["Total_Customers"].replace(0, float("nan"))
-    ) * 100
-
-    payment_analysis["Retention_Rate"] = (
-        100 - payment_analysis["Churn_Rate"]
-    )
-
-    fig = px.bar(
-        payment_analysis,
-        x="PaymentMethod",
-        y="Churn_Rate",
-        color="PaymentMethod",
-        text_auto=".1f",
-        title="Churn Rate by Payment Method"
-    )
-
-    st.plotly_chart(
-        style_chart(fig, 450),
-        use_container_width=True
-    )
-
-    st.subheader("Payment Performance Details")
-
-    st.dataframe(
-        payment_analysis.round(2),
-        use_container_width=True,
-        hide_index=True
-    )
-
-    if not payment_analysis.empty:
-
-        highest_payment = payment_analysis.loc[
-            payment_analysis["Churn_Rate"].idxmax()
+        risk_columns = [
+            column
+            for column in categorical_columns
         ]
 
+        risk_results = []
+
+        for column in risk_columns:
+
+            grouped = make_summary(
+                filtered_df,
+                column,
+                True
+            )
+
+            grouped = grouped.rename(
+                columns={column: "Category"}
+            )
+
+            grouped["Factor"] = column
+
+            risk_results.append(grouped)
+
+        if risk_results:
+
+            risk_df = pd.concat(
+                risk_results,
+                ignore_index=True
+            )
+
+            risk_df = risk_df.sort_values(
+                "Churn_Rate",
+                ascending=False
+            )
+
+            fig = px.bar(
+                risk_df.head(30),
+                x="Category",
+                y="Churn_Rate",
+                color="Factor",
+                barmode="group",
+                title="Historical Churn Rate Across Business Factors",
+                text_auto=".1f"
+            )
+
+            st.plotly_chart(
+                style_chart(fig, 450),
+                use_container_width=True
+            )
+
+            st.dataframe(
+                risk_df,
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.caption(
+                "These groups show historical associations. "
+                "They do not prove that a factor causes churn."
+            )
+
+        else:
+            st.info("No suitable categorical risk factors are available.")
+
+    else:
+
         st.info(
-            f"{highest_payment['PaymentMethod']} has the highest "
-            f"observed churn rate "
-            f"({highest_payment['Churn_Rate']:.2f}%) "
-            "among the selected payment groups."
+            "Churn-based risk analysis is unavailable because "
+            "no confirmed churn target is configured."
         )
+
+        if value_column:
+
+            st.subheader("Numeric Distribution and Outliers")
+
+            fig = px.box(
+                filtered_df,
+                y=value_column,
+                title=f"Distribution of {value_column}"
+            )
+
+            st.plotly_chart(
+                style_chart(fig),
+                use_container_width=True
+            )
 
 
 # =====================================
-# TAB 4: RISK ANALYSIS
+# TAB 4: RECOMMENDATIONS
 # =====================================
 
 with tab4:
 
-    st.subheader("High-Risk Customer Groups")
+    st.subheader("🎯 Automated Business Recommendations")
 
-    risk_columns = [
-        "Contract",
-        "InternetService",
-        "PaymentMethod"
-    ]
+    if has_churn_target:
 
-    risk_results = []
+        recommendations = []
 
-    for column in risk_columns:
+        for column in categorical_columns:
 
-        grouped = filtered_df.groupby(
-            column,
-            dropna=False
-        ).agg(
-            Total_Customers=("Churn", "count"),
-            Churned_Customers=(
-                "Churn",
-                lambda x: (x == "Yes").sum()
+            grouped = make_summary(
+                filtered_df,
+                column,
+                True
             )
-        ).reset_index()
 
-        grouped["Churn_Rate"] = (
-            grouped["Churned_Customers"]
-            / grouped["Total_Customers"].replace(0, float("nan"))
-        ) * 100
+            grouped = grouped[
+                grouped["Total_Records"] >= 2
+            ]
 
-        grouped = grouped.rename(
-            columns={column: "Category"}
+            if grouped.empty:
+                continue
+
+            highest = grouped.sort_values(
+                "Churn_Rate",
+                ascending=False
+            ).iloc[0]
+
+            recommendations.append(
+                (
+                    column,
+                    highest[column],
+                    highest["Churn_Rate"],
+                    highest["Total_Records"]
+                )
+            )
+
+        recommendations.sort(
+            key=lambda item: item[2],
+            reverse=True
         )
 
-        grouped["Factor"] = column
+        if recommendations:
 
-        risk_results.append(grouped)
+            for column, category, rate, count in recommendations[:5]:
 
-    risk_df = pd.concat(
-        risk_results,
-        ignore_index=True
-    )
+                st.info(
+                    f"**{column}: {category}** — "
+                    f"Observed churn rate is {rate:.2f}% "
+                    f"across {int(count):,} records. "
+                    "Review this group’s customer experience "
+                    "and investigate possible retention improvements."
+                )
 
-    risk_df = risk_df.sort_values(
-        by="Churn_Rate",
-        ascending=False
-    )
+        else:
+            st.info("Not enough category data for recommendations.")
 
-    fig = px.bar(
-        risk_df,
-        x="Category",
-        y="Churn_Rate",
-        color="Factor",
-        barmode="group",
-        title="Churn Rate Across Business Factors",
-        text_auto=".1f"
-    )
+    else:
 
-    st.plotly_chart(
-        style_chart(fig, 450),
-        use_container_width=True
-    )
+        st.info(
+            "Churn-specific recommendations are disabled. "
+            "General recommendations based on available data:"
+        )
 
-    st.subheader("Risk Group Details")
+        st.write(
+            "- Review missing values and inconsistent categories."
+        )
 
-    st.dataframe(
-        risk_df[
-            [
-                "Factor",
-                "Category",
-                "Total_Customers",
-                "Churned_Customers",
-                "Churn_Rate"
-            ]
-        ].round(2),
-        use_container_width=True,
-        hide_index=True
-    )
+        st.write(
+            "- Compare numeric values across available customer groups."
+        )
 
-    st.caption(
-        "These groups show historical churn-rate differences. "
-        "They indicate associations, not proof that a particular "
-        "factor causes churn."
-    )
+        st.write(
+            "- Investigate unusually high or low value distributions."
+        )
+
+        st.write(
+            "- Use the Data Quality page to review dataset reliability."
+        )
 
 
 # =====================================
@@ -619,115 +719,24 @@ with tab4:
 
 with tab5:
 
-    st.subheader("Customer Business Records")
+    st.subheader("Business Records")
 
-    display_columns = [
-        "customerID",
-        "Contract",
-        "InternetService",
-        "PaymentMethod",
-        "tenure",
-        "MonthlyCharges",
-        "Churn"
-    ]
+    st.caption(
+        f"Displaying {len(filtered_df):,} records from {dataset_name}."
+    )
 
     st.dataframe(
-        filtered_df[display_columns],
+        filtered_df,
         use_container_width=True,
         hide_index=True
     )
 
-    csv_data = filtered_df.to_csv(
-        index=False
-    ).encode("utf-8")
-
     st.download_button(
-        label="Download Customer Data (CSV)",
-        data=csv_data,
+        label="Download Business Records (CSV)",
+        data=filtered_df.to_csv(index=False).encode("utf-8"),
         file_name="ChurnWatch_Business_Records.csv",
         mime="text/csv",
-        key="download_business_csv"
-    )
-
-
-# =====================================
-# AUTOMATED BUSINESS RECOMMENDATIONS
-# =====================================
-
-st.divider()
-
-st.subheader("🎯 Automated Business Recommendations")
-
-recommendations = []
-
-
-# Contract recommendation
-
-contract_rates = (
-    filtered_df.groupby("Contract")["Churn"]
-    .apply(lambda x: (x == "Yes").mean() * 100)
-)
-
-if not contract_rates.empty:
-
-    highest_contract = contract_rates.idxmax()
-
-    highest_contract_rate = contract_rates.max()
-
-    recommendations.append((
-        "Contract Retention",
-        f"{highest_contract} contract customers show the highest "
-        f"observed churn rate ({highest_contract_rate:.2f}%). "
-        "Review renewal experience, contract flexibility and "
-        "customer feedback."
-    ))
-
-
-# Payment recommendation
-
-payment_rates = (
-    filtered_df.groupby("PaymentMethod")["Churn"]
-    .apply(lambda x: (x == "Yes").mean() * 100)
-)
-
-if not payment_rates.empty:
-
-    highest_payment = payment_rates.idxmax()
-
-    highest_payment_rate = payment_rates.max()
-
-    recommendations.append((
-        "Payment Experience",
-        f"{highest_payment} users show the highest observed "
-        f"churn rate ({highest_payment_rate:.2f}%). "
-        "Review payment convenience and customer support."
-    ))
-
-
-# Tenure recommendation
-
-early_customers = filtered_df[
-    filtered_df["tenure"] <= 12
-]
-
-if not early_customers.empty:
-
-    early_churn = (
-        (early_customers["Churn"] == "Yes").mean() * 100
-    )
-
-    recommendations.append((
-        "New Customer Retention",
-        f"Customers with up to 12 months of tenure have an "
-        f"observed churn rate of {early_churn:.2f}%. "
-        "Consider improving onboarding and early-stage support."
-    ))
-
-
-for title, recommendation in recommendations:
-
-    st.info(
-        f"**{title}**\n\n{recommendation}"
+        key=f"download_business_csv_{dataset_key}"
     )
 
 
@@ -743,64 +752,53 @@ summary_col1, summary_col2 = st.columns(2)
 
 with summary_col1:
 
-    st.markdown("**Customer Overview**")
+    st.markdown("**Dataset Overview**")
+    st.write(f"Dataset: **{dataset_name}**")
+    st.write(f"Total records: **{total_records:,}**")
+    st.write(f"Available columns: **{len(filtered_df.columns):,}**")
 
-    st.write(f"Total customers: **{total_customers:,}**")
-    st.write(f"Churned customers: **{churned_count:,}**")
-    st.write(f"Retained customers: **{retained_count:,}**")
-    st.write(f"Churn rate: **{churn_rate:.2f}%**")
-    st.write(f"Retention rate: **{retention_rate:.2f}%**")
+    if value_column:
+        st.write(f"Total {value_column}: **{total_value:,.2f}**")
+        st.write(f"Average {value_column}: **{average_value:,.2f}**")
 
 with summary_col2:
 
-    st.markdown("**Revenue Overview**")
+    st.markdown("**Customer Retention Overview**")
 
-    st.write(f"Total monthly charges: **${total_revenue:,.2f}**")
-    st.write(f"Retained customer charges: **${retained_revenue:,.2f}**")
-    st.write(f"Churned customer charges: **${churned_revenue:,.2f}**")
+    if has_churn_target:
+
+        st.write(f"Churned records: **{churned_count:,}**")
+        st.write(f"Retained records: **{retained_count:,}**")
+        st.write(f"Churn rate: **{churn_rate:.2f}%**")
+        st.write(f"Retention rate: **{retention_rate:.2f}%**")
+
+        if value_column:
+            st.write(f"Value associated with churned records: **{churned_value:,.2f}**")
+
+    else:
+        st.write("Churn target: **Not configured**")
+        st.write("Churn metrics: **Unavailable**")
 
 
 # =====================================
-# DOWNLOAD BUSINESS REPORT
+# PDF REPORT STATUS
 # =====================================
 
 st.divider()
 
 st.subheader("📄 Download Business Report")
 
-st.write(
-    "Generate a PDF report using the customer records "
-    "that match your currently selected filters."
+st.info(
+    "PDF report generation will be enabled after the report generator "
+    "is updated to support dynamic dataset columns and optional churn targets."
 )
-
-try:
-
-    pdf_data = generate_business_report(
-        filtered_df
-    )
-
-    st.download_button(
-        label="Download Business Report (PDF)",
-        data=pdf_data,
-        file_name="ChurnWatch_Business_Report.pdf",
-        mime="application/pdf",
-        key="download_business_pdf"
-    )
-
-except Exception as error:
-
-    st.error(
-        f"Report generation failed: {error}"
-    )
-
-
-# =====================================
-# FOOTER
-# =====================================
 
 st.divider()
 
 st.caption(
-    "ChurnWatch | Business Intelligence | "
-    "Python, MySQL, Pandas, Plotly and Streamlit"
+    "ChurnWatch | Universal Business Intelligence Platform"
+)
+
+st.caption(
+    "Powered by Python, Streamlit, Pandas and Plotly"
 )

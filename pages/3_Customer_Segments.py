@@ -3,7 +3,7 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 
-from src.data_loader import load_data as load_cleaned_data
+from src.dataset_manager import get_active_dataset
 
 
 # ==========================================
@@ -16,307 +16,366 @@ st.set_page_config(
     layout="wide"
 )
 
-
-# ==========================================
-# CHART THEME
-# ==========================================
-
 COLORS = {
-    "Yes": "#EF4444",
-    "No": "#10B981",
     "Primary": "#3B82F6",
     "Secondary": "#8B5CF6",
-    "Warning": "#F59E0B"
+    "Warning": "#F59E0B",
+    "Churned": "#EF4444",
+    "Retained": "#10B981"
 }
 
 
 def style_chart(fig, height=400):
-
     fig.update_layout(
         template="plotly_white",
         height=height,
         margin=dict(l=25, r=25, t=65, b=35),
-        font=dict(
-            family="Arial",
-            size=12,
-            color="#334155"
-        ),
-        title_font=dict(
-            size=17,
-            color="#1E293B"
-        ),
+        font=dict(family="Arial", size=12, color="#334155"),
+        title_font=dict(size=17, color="#1E293B"),
         legend_title_text="",
-        hoverlabel=dict(
-            bgcolor="white",
-            font_size=12
-        )
+        hoverlabel=dict(bgcolor="white", font_size=12)
     )
-
     return fig
 
 
-# ==========================================
-# LOAD DATA
-# ==========================================
-
-@st.cache_data(ttl=300)
-def load_data():
-
-    return load_cleaned_data(source="csv")
+def numeric_column(df, column):
+    return (
+        column is not None
+        and column in df.columns
+        and pd.api.types.is_numeric_dtype(df[column])
+    )
 
 
-try:
-
-    df = load_data()
-
-    if df is None or df.empty:
-        st.warning("No customer data available.")
-        st.stop()
-
-except Exception as error:
-
-    st.error(f"Unable to load customer data: {error}")
-    st.stop()
+def record_count(df, id_column):
+    if id_column and id_column in df.columns:
+        return df[id_column].nunique(dropna=True)
+    return len(df)
 
 
-# ==========================================
-# DATA VALIDATION
-# ==========================================
+def make_segments(df, duration_column, financial_column):
+    result = df.copy()
 
-required_columns = [
-    "customerID",
-    "tenure",
-    "MonthlyCharges",
-    "Churn",
-    "Contract"
-]
+    result["_duration_numeric"] = pd.to_numeric(
+        result[duration_column], errors="coerce"
+    )
 
-missing = [
-    col for col in required_columns
-    if col not in df.columns
-]
+    result["_financial_numeric"] = pd.to_numeric(
+        result[financial_column], errors="coerce"
+    )
 
-if missing:
+    result = result.dropna(
+        subset=["_duration_numeric", "_financial_numeric"]
+    ).copy()
 
-    st.error(f"Missing required columns: {missing}")
-    st.stop()
+    if result.empty:
+        return result
 
+    result["Duration Segment"] = pd.cut(
+        result["_duration_numeric"],
+        bins=[float("-inf"), 12, 24, 48, float("inf")],
+        labels=[
+            "Short Duration",
+            "Developing",
+            "Established",
+            "Long Duration"
+        ]
+    )
 
-df = df.copy()
+    percentile = result["_financial_numeric"].rank(
+        method="average",
+        pct=True
+    )
 
-df["tenure"] = pd.to_numeric(
-    df["tenure"], errors="coerce"
-)
+    result["Value Segment"] = pd.cut(
+        percentile,
+        bins=[0, 1/3, 2/3, 1],
+        labels=["Low Value", "Medium Value", "High Value"],
+        include_lowest=True
+    )
 
-df["MonthlyCharges"] = pd.to_numeric(
-    df["MonthlyCharges"], errors="coerce"
-)
+    result["Customer Segment"] = (
+        result["Duration Segment"].astype(str)
+        + " | "
+        + result["Value Segment"].astype(str)
+    )
 
-df = df.dropna(
-    subset=["tenure", "MonthlyCharges"]
-)
-
-if df.empty:
-
-    st.warning("No valid customer records available.")
-    st.stop()
+    return result
 
 
 # ==========================================
-# SIDEBAR
-# ==========================================
-
-st.sidebar.title("👥 Customer Segments")
-
-st.sidebar.caption("CUSTOMER SEGMENTATION ANALYTICS")
-
-st.sidebar.divider()
-
-st.sidebar.subheader("Segmentation Filters")
-
-contracts = sorted(
-    df["Contract"].dropna().unique().tolist()
-)
-
-churn_options = sorted(
-    df["Churn"].dropna().unique().tolist()
-)
-
-selected_contracts = st.sidebar.multiselect(
-    "Contract Type",
-    options=contracts,
-    default=contracts,
-    key="segment_contract_filter"
-)
-
-selected_churn = st.sidebar.multiselect(
-    "Customer Status",
-    options=churn_options,
-    default=churn_options,
-    key="segment_churn_filter"
-)
-
-st.sidebar.divider()
-
-if st.sidebar.button(
-    "Reset Filters",
-    use_container_width=True
-):
-
-    st.session_state["segment_contract_filter"] = contracts
-    st.session_state["segment_churn_filter"] = churn_options
-
-    st.rerun()
-
-
-# ==========================================
-# APPLY FILTERS
-# ==========================================
-
-filtered_df = df[
-    df["Contract"].isin(selected_contracts)
-    & df["Churn"].isin(selected_churn)
-].copy()
-
-
-# ==========================================
-# HEADER
+# LOAD ACTIVE DATASET
 # ==========================================
 
 st.title("👥 Customer Segmentation")
 
-st.markdown(
-    """
-    Identify meaningful customer groups based on tenure,
-    spending behaviour and retention patterns.
+try:
+    df, config = get_active_dataset()
 
-    Explore customer value, loyalty and churn performance
-    to support data-driven business decisions.
-    """
+except Exception as error:
+    st.error(f"Unable to load active dataset: {error}")
+    st.stop()
+
+if df is None or df.empty:
+    st.warning("Please select a dataset from the Home page first.")
+    st.stop()
+
+if config is None:
+    st.error("Dataset configuration is unavailable. Please reselect your dataset.")
+    st.stop()
+
+df = df.copy()
+
+dataset_name = config.get("dataset_name", "Active Dataset")
+dataset_key = config.get("dataset_key", "default")
+
+id_column = config.get("id_column")
+duration_column = config.get("duration_column")
+financial_column = config.get("financial_column")
+category_column = config.get("category_column")
+target_column = config.get("target_column")
+
+has_churn_target = (
+    config.get("has_churn_target", False)
+    and target_column is not None
+    and target_column in df.columns
+    and "_churn_flag" in df.columns
+    and df["_churn_flag"].notna().any()
+)
+
+# Use mapped numeric fields. If mappings are missing,
+# select available numeric fields as a fallback.
+
+numeric_columns = [
+    col for col in df.select_dtypes(include="number").columns
+    if col not in {"_churn_flag"}
+]
+
+if not numeric_column(df, duration_column):
+    duration_column = next(
+        (col for col in numeric_columns if col != id_column),
+        None
+    )
+
+if not numeric_column(df, financial_column):
+    financial_column = next(
+        (
+            col for col in numeric_columns
+            if col != id_column and col != duration_column
+        ),
+        None
+    )
+
+st.caption(f"Active Dataset: {dataset_name}")
+st.caption(f"Total Records: {len(df):,}")
+
+if not numeric_column(df, duration_column):
+    st.warning(
+        "No suitable numeric duration or first segmentation field "
+        "is available. Configure a numeric duration field in Dataset Manager."
+    )
+    st.dataframe(df, use_container_width=True, hide_index=True)
+    st.stop()
+
+if not numeric_column(df, financial_column):
+    st.warning(
+        "No suitable second numeric field is available for value segmentation. "
+        "Configure a numeric financial/value field in Dataset Manager."
+    )
+    st.dataframe(df, use_container_width=True, hide_index=True)
+    st.stop()
+
+# Create numeric working columns without changing original data.
+df["_segment_duration"] = pd.to_numeric(
+    df[duration_column], errors="coerce"
+)
+df["_segment_value"] = pd.to_numeric(
+    df[financial_column], errors="coerce"
+)
+
+df = df.dropna(
+    subset=["_segment_duration", "_segment_value"]
+).copy()
+
+if df.empty:
+    st.warning("No valid records are available for segmentation.")
+    st.stop()
+
+st.caption(
+    f"Segmentation fields: {duration_column} and {financial_column}"
 )
 
 st.divider()
 
 
-if filtered_df.empty:
+# ==========================================
+# SIDEBAR FILTERS
+# ==========================================
 
-    st.warning(
-        "No customers match the selected filters. "
-        "Please change your filter selection."
+st.sidebar.title("👥 Customer Segments")
+st.sidebar.caption("UNIVERSAL CUSTOMER SEGMENTATION")
+st.sidebar.divider()
+st.sidebar.subheader("Segmentation Filters")
+
+filtered_df = df.copy()
+
+filter_columns = []
+
+if category_column and category_column in df.columns:
+    filter_columns.append(category_column)
+
+for column in df.select_dtypes(
+    include=["object", "category", "bool"]
+).columns:
+
+    if column in filter_columns or column in {
+        target_column,
+        id_column,
+        "_churn_flag",
+        "_segment_duration",
+        "_segment_value"
+    }:
+        continue
+
+    if df[column].nunique(dropna=True) <= 30:
+        filter_columns.append(column)
+
+filter_columns = filter_columns[:4]
+
+for column in filter_columns:
+
+    options = sorted(
+        df[column].dropna().unique().tolist(),
+        key=str
     )
 
+    key = f"segment_filter_{dataset_key}_{column}"
+
+    selected = st.sidebar.multiselect(
+        column,
+        options=options,
+        default=options,
+        key=key
+    )
+
+    filtered_df = filtered_df[
+        filtered_df[column].isin(selected)
+    ]
+
+# Churn filter is only shown when a valid target exists.
+if has_churn_target:
+
+    filtered_df["_segment_status"] = filtered_df[
+        "_churn_flag"
+    ].map({
+        1: "Churned",
+        0: "Retained"
+    })
+
+    status_options = ["Churned", "Retained"]
+
+    selected_status = st.sidebar.multiselect(
+        "Customer Status",
+        options=status_options,
+        default=status_options,
+        key=f"segment_status_{dataset_key}"
+    )
+
+    filtered_df = filtered_df[
+        filtered_df["_segment_status"].isin(selected_status)
+    ]
+
+if st.sidebar.button("Reset Filters", use_container_width=True):
+
+    for column in filter_columns:
+        st.session_state.pop(
+            f"segment_filter_{dataset_key}_{column}",
+            None
+        )
+
+    if has_churn_target:
+        st.session_state.pop(
+            f"segment_status_{dataset_key}",
+            None
+        )
+
+    st.rerun()
+
+
+# ==========================================
+# APPLY SEGMENTATION
+# ==========================================
+
+if filtered_df.empty:
+    st.warning("No records match the selected filters.")
     st.stop()
 
-
-# ==========================================
-# TENURE SEGMENTATION
-# ==========================================
-
-filtered_df["Tenure Segment"] = pd.cut(
-    filtered_df["tenure"],
-    bins=[-1, 12, 24, 48, float("inf")],
-    labels=[
-        "New (0-12 Months)",
-        "Growing (13-24 Months)",
-        "Established (25-48 Months)",
-        "Loyal (49+ Months)"
-    ]
+filtered_df = make_segments(
+    filtered_df,
+    "_segment_duration",
+    "_segment_value"
 )
 
-
-# ==========================================
-# SPENDING SEGMENTATION
-# ==========================================
-
-# Rank-based segmentation handles tied values safely.
-
-spending_percentile = filtered_df[
-    "MonthlyCharges"
-].rank(method="average", pct=True)
-
-filtered_df["Spending Segment"] = pd.cut(
-    spending_percentile,
-    bins=[0, 0.33, 0.66, 1.0],
-    labels=[
-        "Low Spending",
-        "Medium Spending",
-        "High Spending"
-    ],
-    include_lowest=True
-)
-
-
-# ==========================================
-# COMBINED CUSTOMER SEGMENT
-# ==========================================
-
-filtered_df["Customer Segment"] = (
-    filtered_df["Tenure Segment"].astype(str)
-    + " | "
-    + filtered_df["Spending Segment"].astype(str)
-)
+if filtered_df.empty:
+    st.warning("Unable to create segments from the available records.")
+    st.stop()
 
 
 # ==========================================
 # KPI CALCULATIONS
 # ==========================================
 
-total_customers = len(filtered_df)
+total_records = len(filtered_df)
 
-high_spenders = filtered_df[
-    filtered_df["Spending Segment"] == "High Spending"
+high_value = filtered_df[
+    filtered_df["Value Segment"] == "High Value"
 ]
 
-loyal_customers = filtered_df[
-    filtered_df["Tenure Segment"] == "Loyal (49+ Months)"
+long_duration = filtered_df[
+    filtered_df["Duration Segment"] == "Long Duration"
 ]
 
-churned_customers = filtered_df[
-    filtered_df["Churn"] == "Yes"
-]
+average_value = filtered_df["_segment_value"].mean()
 
-churn_rate = (
-    len(churned_customers) / total_customers * 100
+if has_churn_target:
+    churned = filtered_df[
+        filtered_df["_churn_flag"] == 1
+    ]
+    churn_rate = len(churned) / total_records * 100
+
+
+# ==========================================
+# HEADER AND KPIs
+# ==========================================
+
+st.markdown(
+    """
+    Identify meaningful customer groups using available
+    duration and value-related data.
+
+    Explore customer distribution, spending behaviour,
+    loyalty patterns and retention performance where available.
+    """
 )
 
-average_charges = filtered_df["MonthlyCharges"].mean()
-
-
-# ==========================================
-# KPI DISPLAY
-# ==========================================
+st.divider()
 
 st.subheader("Segmentation Performance")
 
-c1, c2, c3, c4 = st.columns(4)
+if has_churn_target:
+    c1, c2, c3, c4 = st.columns(4)
 
-with c1:
+    c1.metric("Total Records", f"{total_records:,}")
+    c2.metric("High Value Records", f"{len(high_value):,}")
+    c3.metric("Long Duration Records", f"{len(long_duration):,}")
+    c4.metric("Churn Rate", f"{churn_rate:.2f}%")
 
-    st.metric(
-        "Total Customers",
-        f"{total_customers:,}"
-    )
+else:
+    c1, c2, c3, c4 = st.columns(4)
 
-with c2:
-
-    st.metric(
-        "High Spending Customers",
-        f"{len(high_spenders):,}"
-    )
-
-with c3:
-
-    st.metric(
-        "Loyal Customers",
-        f"{len(loyal_customers):,}"
-    )
-
-with c4:
-
-    st.metric(
-        "Overall Churn Rate",
-        f"{churn_rate:.2f}%"
-    )
+    c1.metric("Total Records", f"{total_records:,}")
+    c2.metric("High Value Records", f"{len(high_value):,}")
+    c3.metric("Long Duration Records", f"{len(long_duration):,}")
+    c4.metric("Average Value", f"{average_value:,.2f}")
 
 st.divider()
 
@@ -326,46 +385,36 @@ st.divider()
 # ==========================================
 
 tab1, tab2, tab3, tab4, tab5 = st.tabs([
-    "📊 Tenure Analysis",
-    "💰 Spending Analysis",
+    "📊 Duration Analysis",
+    "💰 Value Analysis",
     "🎯 Segment Churn",
-    "⭐ High Value Customers",
+    "⭐ High Value Records",
     "📋 Segment Records"
 ])
 
 
 # ==========================================
-# TAB 1: TENURE ANALYSIS
+# TAB 1: DURATION ANALYSIS
 # ==========================================
 
 with tab1:
 
-    st.subheader("Customer Distribution by Tenure")
+    st.subheader(f"Records by {duration_column}")
 
-    tenure_data = (
-        filtered_df["Tenure Segment"]
+    duration_data = (
+        filtered_df["Duration Segment"]
         .value_counts(sort=False)
-        .rename_axis("Tenure Segment")
-        .reset_index(name="Customers")
+        .rename_axis("Duration Segment")
+        .reset_index(name="Records")
     )
 
     fig1 = px.bar(
-        tenure_data,
-        x="Tenure Segment",
-        y="Customers",
-        color="Tenure Segment",
+        duration_data,
+        x="Duration Segment",
+        y="Records",
+        color="Duration Segment",
         text_auto=True,
-        title="Customer Distribution Across Tenure Groups",
-        color_discrete_sequence=[
-            "#3B82F6",
-            "#14B8A6",
-            "#8B5CF6",
-            "#F59E0B"
-        ]
-    )
-
-    fig1.update_traces(
-        textposition="outside"
+        title="Distribution Across Duration Groups"
     )
 
     st.plotly_chart(
@@ -373,66 +422,69 @@ with tab1:
         use_container_width=True
     )
 
-    st.divider()
+    st.subheader("Duration Segment Summary")
 
-    st.subheader("Tenure-wise Customer Summary")
-
-    tenure_summary = filtered_df.groupby(
-        "Tenure Segment",
+    duration_summary = filtered_df.groupby(
+        "Duration Segment",
         observed=False
     ).agg(
-        Total_Customers=("customerID", "count"),
-        Average_Charges=("MonthlyCharges", "mean"),
-        Churned_Customers=(
-            "Churn",
-            lambda x: (x == "Yes").sum()
-        )
+        Total_Records=("_segment_duration", "count"),
+        Average_Value=("_segment_value", "mean")
     ).reset_index()
 
-    tenure_summary["Churn_Rate"] = (
-        tenure_summary["Churned_Customers"]
-        / tenure_summary["Total_Customers"].replace(0, float("nan"))
-    ) * 100
+    if has_churn_target:
+        churn_summary = filtered_df.groupby(
+            "Duration Segment",
+            observed=False
+        ).agg(
+            Churned_Records=("_churn_flag", "sum")
+        ).reset_index()
+
+        duration_summary = duration_summary.merge(
+            churn_summary,
+            on="Duration Segment",
+            how="left"
+        )
+
+        duration_summary["Churn_Rate"] = (
+            duration_summary["Churned_Records"]
+            / duration_summary["Total_Records"].replace(0, float("nan"))
+        ) * 100
 
     st.dataframe(
-        tenure_summary,
+        duration_summary,
         use_container_width=True,
         hide_index=True
     )
 
 
 # ==========================================
-# TAB 2: SPENDING ANALYSIS
+# TAB 2: VALUE ANALYSIS
 # ==========================================
 
 with tab2:
 
-    st.subheader("Customer Spending Behaviour")
+    st.subheader(f"Distribution by {financial_column}")
 
-    spending_data = (
-        filtered_df["Spending Segment"]
+    value_data = (
+        filtered_df["Value Segment"]
         .value_counts(sort=False)
-        .rename_axis("Spending Segment")
-        .reset_index(name="Customers")
+        .rename_axis("Value Segment")
+        .reset_index(name="Records")
     )
 
     fig2 = px.pie(
-        spending_data,
-        names="Spending Segment",
-        values="Customers",
+        value_data,
+        names="Value Segment",
+        values="Records",
         hole=0.55,
-        title="Customer Distribution by Spending",
-        color="Spending Segment",
+        title="Record Distribution by Relative Value",
+        color="Value Segment",
         color_discrete_map={
-            "Low Spending": "#10B981",
-            "Medium Spending": "#3B82F6",
-            "High Spending": "#F59E0B"
+            "Low Value": "#10B981",
+            "Medium Value": "#3B82F6",
+            "High Value": "#F59E0B"
         }
-    )
-
-    fig2.update_traces(
-        textposition="inside",
-        textinfo="percent+label"
     )
 
     st.plotly_chart(
@@ -440,23 +492,26 @@ with tab2:
         use_container_width=True
     )
 
-    st.divider()
-
-    spending_summary = filtered_df.groupby(
-        "Spending Segment",
+    value_summary = filtered_df.groupby(
+        "Value Segment",
         observed=False
     ).agg(
-        Total_Customers=("customerID", "count"),
-        Average_Monthly_Charges=("MonthlyCharges", "mean"),
-        Average_Tenure=("tenure", "mean")
+        Total_Records=("_segment_value", "count"),
+        Average_Value=("_segment_value", "mean"),
+        Average_Duration=("_segment_duration", "mean")
     ).reset_index()
 
-    st.subheader("Spending Segment Details")
+    st.subheader("Value Segment Details")
 
     st.dataframe(
-        spending_summary,
+        value_summary,
         use_container_width=True,
         hide_index=True
+    )
+
+    st.caption(
+        "Value groups are relative to the currently filtered dataset, "
+        "not fixed industry benchmarks."
     )
 
 
@@ -468,127 +523,145 @@ with tab3:
 
     st.subheader("Churn Across Customer Segments")
 
-    segment_analysis = filtered_df.groupby(
-        "Customer Segment",
-        observed=False
-    ).agg(
-        Total_Customers=("customerID", "count"),
-        Churned_Customers=(
-            "Churn",
-            lambda x: (x == "Yes").sum()
-        ),
-        Average_Monthly_Charges=(
-            "MonthlyCharges",
-            "mean"
+    if has_churn_target:
+
+        segment_analysis = filtered_df.groupby(
+            "Customer Segment",
+            observed=False
+        ).agg(
+            Total_Records=("_churn_flag", "count"),
+            Churned_Records=("_churn_flag", "sum"),
+            Average_Value=("_segment_value", "mean")
+        ).reset_index()
+
+        segment_analysis["Churn_Rate"] = (
+            segment_analysis["Churned_Records"]
+            / segment_analysis["Total_Records"].replace(0, float("nan"))
+        ) * 100
+
+        segment_analysis = segment_analysis.dropna(
+            subset=["Churn_Rate"]
         )
-    ).reset_index()
 
-    segment_analysis["Churn_Rate"] = (
-        segment_analysis["Churned_Customers"]
-        / segment_analysis["Total_Customers"].replace(0, float("nan"))
-    ) * 100
+        if not segment_analysis.empty:
 
-    segment_analysis = segment_analysis.dropna(
-        subset=["Churn_Rate"]
-    )
-
-    if not segment_analysis.empty:
-
-        fig3 = px.bar(
-            segment_analysis.sort_values(
+            segment_analysis = segment_analysis.sort_values(
                 "Churn_Rate",
                 ascending=False
-            ),
-            x="Customer Segment",
-            y="Churn_Rate",
-            color="Churn_Rate",
-            text_auto=".1f",
-            color_continuous_scale="Reds",
-            title="Churn Rate by Combined Customer Segment"
+            )
+
+            fig3 = px.bar(
+                segment_analysis,
+                x="Customer Segment",
+                y="Churn_Rate",
+                color="Churn_Rate",
+                text_auto=".1f",
+                color_continuous_scale="Reds",
+                title="Churn Rate by Combined Segment"
+            )
+
+            fig3.update_layout(
+                xaxis_title="Customer Segment",
+                yaxis_title="Churn Rate (%)"
+            )
+
+            st.plotly_chart(
+                style_chart(fig3, height=480),
+                use_container_width=True
+            )
+
+            st.dataframe(
+                segment_analysis,
+                use_container_width=True,
+                hide_index=True
+            )
+
+        else:
+            st.info("No segment churn data is available.")
+
+    else:
+        st.info(
+            "Churn analysis is unavailable because this dataset "
+            "does not have a confirmed churn target. "
+            "Other segmentation analytics remain available."
         )
 
-        fig3.update_layout(
-            xaxis_title="Customer Segment",
-            yaxis_title="Churn Rate (%)"
+
+# ==========================================
+# TAB 4: HIGH VALUE RECORDS
+# ==========================================
+
+with tab4:
+
+    st.subheader("High Value Record Analysis")
+
+    c1, c2, c3 = st.columns(3)
+
+    c1.metric(
+        "High Value Records",
+        f"{len(high_value):,}"
+    )
+
+    c2.metric(
+        f"Average {financial_column}",
+        f"{high_value['_segment_value'].mean():,.2f}"
+        if not high_value.empty else "N/A"
+    )
+
+    if has_churn_target:
+        high_value_churn = (
+            high_value["_churn_flag"].mean() * 100
+            if not high_value.empty else None
         )
 
-        st.plotly_chart(
-            style_chart(fig3, height=480),
-            use_container_width=True
+        c3.metric(
+            "High Value Churn Rate",
+            f"{high_value_churn:.2f}%"
+            if high_value_churn is not None else "N/A"
+        )
+    else:
+        c3.metric(
+            f"Average {duration_column}",
+            f"{high_value['_segment_duration'].mean():,.2f}"
+            if not high_value.empty else "N/A"
         )
 
+    st.caption(
+        "High value records are identified using relative value rank "
+        "within the currently filtered dataset."
+    )
+
+    st.divider()
+
+    st.subheader("High Value Records")
+
+    display_columns = [
+        col for col in [
+            id_column,
+            duration_column,
+            financial_column,
+            category_column,
+            target_column,
+            "Duration Segment",
+            "Value Segment",
+            "Customer Segment"
+        ]
+        if col and col in high_value.columns
+    ]
+
+    display_columns = list(dict.fromkeys(display_columns))
+
+    if high_value.empty:
+        st.info("No records are available in the high value segment.")
+    else:
         st.dataframe(
-            segment_analysis.sort_values(
-                "Churn_Rate",
+            high_value[display_columns].sort_values(
+                "_segment_value",
                 ascending=False
             ),
             use_container_width=True,
             hide_index=True
         )
-
-    else:
-
-        st.info("No segment churn data is available.")
-
-
-# ==========================================
-# TAB 4: HIGH VALUE CUSTOMERS
-# ==========================================
-
-with tab4:
-
-    st.subheader("High Spending Customer Analysis")
-
-    col1, col2, col3 = st.columns(3)
-
-    col1.metric(
-        "High Spending Customers",
-        f"{len(high_spenders):,}"
-    )
-
-    col2.metric(
-        "Average Monthly Charges",
-        f"${high_spenders['MonthlyCharges'].mean():,.2f}"
-        if not high_spenders.empty
-        else "N/A"
-    )
-
-    col3.metric(
-        "High Spender Churn Rate",
-        f"{(high_spenders['Churn'] == 'Yes').mean() * 100:.2f}%"
-        if not high_spenders.empty
-        else "N/A"
-    )
-
-    st.caption(
-        "High spending customers are identified using their "
-        "relative spending rank within the filtered population."
-    )
-
-    high_value_customers = high_spenders.sort_values(
-        by="MonthlyCharges",
-        ascending=False
-    )
-
-    st.divider()
-
-    st.subheader("High Spending Customer Records")
-
-    st.dataframe(
-        high_value_customers[
-            [
-                "customerID",
-                "tenure",
-                "MonthlyCharges",
-                "Contract",
-                "Churn",
-                "Tenure Segment",
-                "Spending Segment"
-            ]
-        ],
-        use_container_width=True,
-        hide_index=True
-    )
 
 
 # ==========================================
@@ -597,28 +670,28 @@ with tab4:
 
 with tab5:
 
-    st.subheader("Complete Customer Segment Records")
+    st.subheader("Complete Segment Records")
 
     st.caption(
-        f"Displaying {total_customers:,} filtered customers."
+        f"Displaying {total_records:,} filtered records."
     )
 
     st.dataframe(
-        filtered_df,
+        filtered_df.drop(
+            columns=["_segment_duration", "_segment_value"],
+            errors="ignore"
+        ),
         use_container_width=True,
         hide_index=True
     )
 
-    csv_data = filtered_df.to_csv(
-        index=False
-    ).encode("utf-8")
-
     st.download_button(
-        "⬇ Download Customer Segment Data",
-        data=csv_data,
+        "⬇ Download Segment Data",
+        data=filtered_df.to_csv(index=False).encode("utf-8"),
         file_name="churnwatch_customer_segments.csv",
         mime="text/csv",
-        use_container_width=True
+        use_container_width=True,
+        key=f"segment_download_{dataset_key}"
     )
 
 
@@ -630,43 +703,44 @@ st.divider()
 
 st.header("💡 Customer Segment Insights")
 
-insight_col1, insight_col2 = st.columns(2)
+col1, col2 = st.columns(2)
 
-with insight_col1:
+with col1:
 
     st.info(
-        f"**Customer Base:** {total_customers:,} customers "
-        f"are included in the current segmentation analysis."
+        f"**Current Dataset:** {dataset_name} "
+        f"contains {total_records:,} records in this analysis."
     )
 
     st.info(
-        f"**High Spending Group:** {len(high_spenders):,} "
-        f"customers belong to the high spending segment."
+        f"**High Value Group:** {len(high_value):,} "
+        f"records belong to the high value segment."
     )
 
-with insight_col2:
+with col2:
 
     st.info(
-        f"**Loyal Customers:** {len(loyal_customers):,} "
-        f"customers have a tenure of at least 49 months."
+        f"**Long Duration Group:** {len(long_duration):,} "
+        f"records belong to the long duration segment."
     )
 
     st.info(
-        f"**Average Monthly Charges:** "
-        f"${average_charges:,.2f} across the filtered customer base."
+        f"**Average {financial_column}:** "
+        f"{average_value:,.2f} across the filtered records."
     )
 
-
-# ==========================================
-# FOOTER
-# ==========================================
+if has_churn_target:
+    st.info(
+        f"**Observed Churn Rate:** {churn_rate:.2f}% "
+        "within the currently filtered records."
+    )
 
 st.divider()
 
 st.caption(
-    "ChurnWatch | Customer Churn Intelligence Platform"
+    "ChurnWatch | Universal Customer Churn Intelligence Platform"
 )
 
 st.caption(
-    "Powered by Python, Streamlit, MySQL, Pandas and Plotly"
+    "Powered by Python, Streamlit, Pandas and Plotly"
 )

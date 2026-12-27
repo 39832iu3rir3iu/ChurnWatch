@@ -29,3 +29,24 @@ Thumbs.db
 *.log
 *.tmp
 src/database.py1
+
+# ChurnWatch generated files
+backups/
+models/*.joblib
+ChurnWatch_Source.zip
+requirements_backup.txt
+
+# Uploaded and processed datasets
+data/raw/*.csv
+data/processed/
+
+# Generated reports
+reports/
+src/churn_model_backup.py
+src/database2.py
+
+src/churn_model_backup.py
+src/database2.py
+
+src/churn_model_backup.py
+src/database2.py

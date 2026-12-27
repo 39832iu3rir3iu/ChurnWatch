@@ -3,11 +3,7 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 
-from src.data_loader import load_data
-from src.customer_insights import (
-    get_customer_risk,
-    get_retention_recommendations
-)
+from src.dataset_manager import get_active_dataset
 
 
 # =====================================
@@ -22,7 +18,7 @@ st.set_page_config(
 
 
 # =====================================
-# CHART THEME
+# HELPER FUNCTIONS
 # =====================================
 
 def style_chart(fig, height=380):
@@ -38,206 +34,234 @@ def style_chart(fig, height=380):
     return fig
 
 
-# =====================================
-# LOAD DATA
-# =====================================
+def display_value(value):
 
-@st.cache_data(ttl=300)
-def get_customer_data():
+    if pd.isna(value):
+        return "Not Available"
 
-    return load_data(source="csv")
+    if isinstance(value, float):
+        return f"{value:,.2f}"
 
-
-try:
-
-    df = get_customer_data()
-
-    if df is None or df.empty:
-
-        st.warning("No customer data available.")
-        st.stop()
-
-except Exception as error:
-
-    st.error(f"Database connection error: {error}")
-    st.stop()
+    return str(value)
 
 
 # =====================================
-# DATA VALIDATION
-# =====================================
-
-required_columns = [
-    "customerID",
-    "gender",
-    "SeniorCitizen",
-    "Partner",
-    "Dependents",
-    "tenure",
-    "PhoneService",
-    "InternetService",
-    "Contract",
-    "PaymentMethod",
-    "PaperlessBilling",
-    "MonthlyCharges",
-    "TotalCharges",
-    "Churn"
-]
-
-missing_columns = [
-    col for col in required_columns
-    if col not in df.columns
-]
-
-if missing_columns:
-
-    st.error(
-        f"Missing required columns: {missing_columns}"
-    )
-
-    st.stop()
-
-
-df = df.copy()
-
-df["customerID"] = (
-    df["customerID"].astype(str).str.strip()
-)
-
-df["MonthlyCharges"] = pd.to_numeric(
-    df["MonthlyCharges"],
-    errors="coerce"
-)
-
-df["TotalCharges"] = pd.to_numeric(
-    df["TotalCharges"],
-    errors="coerce"
-)
-
-df["tenure"] = pd.to_numeric(
-    df["tenure"],
-    errors="coerce"
-)
-
-
-# =====================================
-# HEADER
+# LOAD ACTIVE DATASET
 # =====================================
 
 st.title("👤 Customer Search & Profile")
 
 st.write(
-    "Explore individual customer information, "
-    "billing history, churn status, risk assessment "
-    "and retention opportunities."
+    "Explore individual records, customer attributes, "
+    "numeric information and available churn status."
 )
 
+try:
+
+    df, config = get_active_dataset()
+
+except Exception as error:
+
+    st.error(f"Unable to load active dataset: {error}")
+    st.stop()
+
+
+if df is None or df.empty:
+
+    st.warning(
+        "Please select a dataset from the Home page first."
+    )
+    st.stop()
+
+
+if config is None:
+
+    st.error(
+        "Dataset configuration is unavailable. "
+        "Please reselect your dataset."
+    )
+    st.stop()
+
+
+df = df.copy().reset_index(drop=True)
+
+dataset_name = config.get(
+    "dataset_name",
+    "Active Dataset"
+)
+
+dataset_key = config.get(
+    "dataset_key",
+    "default"
+)
+
+id_column = config.get("id_column")
+target_column = config.get("target_column")
+positive_label = config.get("positive_label")
+
+duration_column = config.get("duration_column")
+financial_column = config.get("financial_column")
+
+has_churn_target = (
+    config.get("has_churn_target", False)
+    and target_column in df.columns
+    and "_churn_flag" in df.columns
+    and df["_churn_flag"].notna().any()
+)
+
+st.caption(f"Active Dataset: {dataset_name}")
+
 st.divider()
+
+
+# =====================================
+# AVAILABLE COLUMN GROUPS
+# =====================================
+
+internal_columns = {
+    "_churn_flag",
+    "_churn_status"
+}
+
+profile_columns = [
+    column
+    for column in df.columns
+    if column not in internal_columns
+    and not str(column).startswith("_")
+]
+
+categorical_columns = [
+    column
+    for column in df.select_dtypes(
+        include=["object", "category", "bool"]
+    ).columns
+    if column in profile_columns
+]
+
+numeric_columns = [
+    column
+    for column in df.select_dtypes(
+        include="number"
+    ).columns
+    if column in profile_columns
+]
+
+# Exclude ID and target from ordinary profile metrics.
+numeric_profile_columns = [
+    column
+    for column in numeric_columns
+    if column not in {id_column, target_column}
+]
+
+if id_column not in df.columns:
+    id_column = None
 
 
 # =====================================
 # CUSTOMER SEARCH
 # =====================================
 
-st.subheader("🔎 Find a Customer")
+st.subheader("🔎 Find a Customer / Record")
 
-customer_ids = sorted(
-    df["customerID"]
-    .dropna()
-    .unique()
-    .tolist()
-)
+if id_column:
 
-if not customer_ids:
+    st.caption(
+        f"Records are identified using mapped ID column: {id_column}"
+    )
 
-    st.warning("No valid customer IDs found.")
-    st.stop()
+    record_labels = []
+
+    for position in range(len(df)):
+
+        record_id = df.iloc[position][id_column]
+
+        record_labels.append(
+            f"Record {position + 1} | {display_value(record_id)}"
+        )
+
+else:
+
+    st.info(
+        "No ID column is mapped. Records will be identified "
+        "using their row numbers."
+    )
+
+    record_labels = [
+        f"Record {position + 1}"
+        for position in range(len(df))
+    ]
 
 
 search_col, info_col = st.columns([2, 1])
 
 with search_col:
 
-    selected_id = st.selectbox(
-        "Select Customer ID",
-        customer_ids,
-        key="profile_customer_search"
+    selected_record = st.selectbox(
+        "Select Record",
+        options=range(len(df)),
+        format_func=lambda position: record_labels[position],
+        key=f"profile_record_{dataset_key}"
     )
 
 with info_col:
 
     st.metric(
-        "Available Customers",
-        f"{len(customer_ids):,}"
+        "Available Records",
+        f"{len(df):,}"
     )
 
 
-customer_data = df[
-    df["customerID"] == selected_id
-]
-
-if customer_data.empty:
-
-    st.warning("Customer not found.")
-    st.stop()
-
-
-customer = customer_data.iloc[0]
-
-
-# =====================================
-# CUSTOMER METRICS
-# =====================================
+customer = df.iloc[selected_record].copy()
 
 st.divider()
 
-st.subheader("📊 Customer Overview")
 
-total_charges = customer["TotalCharges"]
+# =====================================
+# RECORD OVERVIEW
+# =====================================
 
-monthly_charges = customer["MonthlyCharges"]
+st.subheader("📊 Record Overview")
 
-tenure = customer["tenure"]
+overview_columns = []
 
-total_charges_display = (
-    f"${total_charges:,.2f}"
-    if pd.notna(total_charges)
-    else "N/A"
-)
+if id_column:
+    overview_columns.append(id_column)
 
-monthly_display = (
-    f"${monthly_charges:,.2f}"
-    if pd.notna(monthly_charges)
-    else "N/A"
-)
+if duration_column in numeric_profile_columns:
+    overview_columns.append(duration_column)
 
-tenure_display = (
-    f"{tenure:.0f} months"
-    if pd.notna(tenure)
-    else "N/A"
-)
+if financial_column in numeric_profile_columns:
+    overview_columns.append(financial_column)
 
-c1, c2, c3, c4 = st.columns(4)
+# Add other numeric fields if mapped fields are unavailable.
+for column in numeric_profile_columns:
 
-c1.metric(
-    "Customer ID",
-    selected_id
-)
+    if column not in overview_columns:
+        overview_columns.append(column)
 
-c2.metric(
-    "Customer Tenure",
-    tenure_display
-)
+overview_columns = overview_columns[:4]
 
-c3.metric(
-    "Monthly Charges",
-    monthly_display
-)
+if overview_columns:
 
-c4.metric(
-    "Total Charges",
-    total_charges_display
-)
+    metric_columns = st.columns(len(overview_columns))
+
+    for metric_col, column in zip(
+        metric_columns,
+        overview_columns
+    ):
+
+        value = customer[column]
+
+        metric_col.metric(
+            column,
+            display_value(value)
+        )
+
+else:
+
+    st.info(
+        "No suitable numeric or ID fields are available for overview metrics."
+    )
 
 
 # =====================================
@@ -248,61 +272,67 @@ st.divider()
 
 st.subheader("Customer Churn Status")
 
-churn_status = str(
-    customer["Churn"]
-).strip().lower()
+if has_churn_target:
 
+    churn_flag = customer["_churn_flag"]
 
-if churn_status == "yes":
+    if pd.isna(churn_flag):
 
-    st.error(
-        "Churned Customer | This customer has already left the service."
-    )
+        st.warning(
+            "Churn status is missing for this record."
+        )
 
-elif churn_status == "no":
+    elif int(churn_flag) == 1:
 
-    st.success(
-        "Retained Customer | This customer is currently active."
+        st.error(
+            f"Positive Churn Label: {positive_label}"
+        )
+
+    else:
+
+        st.success(
+            "Negative Churn Label: Record is not marked as churned."
+        )
+
+    st.caption(
+        f"Status is derived from mapped target column: {target_column}"
     )
 
 else:
 
-    st.warning(
-        "Customer churn status is unavailable."
+    st.info(
+        "Churn status is unavailable because this dataset "
+        "does not have a confirmed churn/attrition target."
     )
 
 
 # =====================================
-# CUSTOMER INFORMATION TABS
+# RECORD INFORMATION
 # =====================================
 
 st.divider()
 
-st.subheader("Customer Information")
+st.subheader("Record Information")
 
 tab1, tab2, tab3 = st.tabs([
-    "👤 Personal Information",
-    "🌐 Service Information",
-    "💳 Billing Information"
+    "📋 All Details",
+    "🏷️ Categorical Details",
+    "🔢 Numeric Details"
 ])
 
 
 with tab1:
 
-    personal_details = {
-        "Gender": customer["gender"],
-        "Senior Citizen": customer["SeniorCitizen"],
-        "Partner": customer["Partner"],
-        "Dependents": customer["Dependents"]
-    }
-
-    personal_df = pd.DataFrame(
-        personal_details.items(),
-        columns=["Attribute", "Value"]
-    )
+    details_df = pd.DataFrame({
+        "Attribute": profile_columns,
+        "Value": [
+            display_value(customer[column])
+            for column in profile_columns
+        ]
+    })
 
     st.dataframe(
-        personal_df,
+        details_df,
         use_container_width=True,
         hide_index=True
     )
@@ -310,43 +340,52 @@ with tab1:
 
 with tab2:
 
-    service_details = {
-        "Phone Service": customer["PhoneService"],
-        "Internet Service": customer["InternetService"],
-        "Contract": customer["Contract"]
-    }
+    if categorical_columns:
 
-    service_df = pd.DataFrame(
-        service_details.items(),
-        columns=["Attribute", "Value"]
-    )
+        category_details = pd.DataFrame({
+            "Attribute": categorical_columns,
+            "Value": [
+                display_value(customer[column])
+                for column in categorical_columns
+            ]
+        })
 
-    st.dataframe(
-        service_df,
-        use_container_width=True,
-        hide_index=True
-    )
+        st.dataframe(
+            category_details,
+            use_container_width=True,
+            hide_index=True
+        )
+
+    else:
+
+        st.info(
+            "No categorical columns are available."
+        )
 
 
 with tab3:
 
-    billing_details = {
-        "Payment Method": customer["PaymentMethod"],
-        "Paperless Billing": customer["PaperlessBilling"],
-        "Monthly Charges": monthly_display,
-        "Total Charges": total_charges_display
-    }
+    if numeric_profile_columns:
 
-    billing_df = pd.DataFrame(
-        billing_details.items(),
-        columns=["Attribute", "Value"]
-    )
+        numeric_details = pd.DataFrame({
+            "Attribute": numeric_profile_columns,
+            "Value": [
+                display_value(customer[column])
+                for column in numeric_profile_columns
+            ]
+        })
 
-    st.dataframe(
-        billing_df,
-        use_container_width=True,
-        hide_index=True
-    )
+        st.dataframe(
+            numeric_details,
+            use_container_width=True,
+            hide_index=True
+        )
+
+    else:
+
+        st.info(
+            "No numeric columns are available."
+        )
 
 
 # =====================================
@@ -355,157 +394,140 @@ with tab3:
 
 st.divider()
 
-st.subheader("⚠️ Customer Risk Analysis")
+st.subheader("⚠️ Individual Risk Assessment")
 
-try:
-
-    risk_score, risk_category = get_customer_risk(
-        customer
-    )
-
-    risk_score = float(risk_score)
-
-    risk_score = max(
-        0,
-        min(100, risk_score)
-    )
-
-    risk_col1, risk_col2 = st.columns(2)
-
-    with risk_col1:
-
-        st.metric(
-            "Customer Risk Score",
-            f"{risk_score:.0f}/100"
-        )
-
-    with risk_col2:
-
-        st.metric(
-            "Risk Category",
-            str(risk_category)
-        )
-
-    st.progress(
-        risk_score / 100
-    )
-
-    if risk_category == "High":
-
-        st.error(
-            "High Risk | Review this customer's "
-            "retention requirements."
-        )
-
-    elif risk_category == "Medium":
-
-        st.warning(
-            "Medium Risk | Monitor customer engagement "
-            "and service experience."
-        )
-
-    else:
-
-        st.success(
-            "Low Risk | Continue regular customer engagement."
-        )
-
-except Exception as error:
-
-    st.error(
-        f"Risk analysis unavailable: {error}"
-    )
-
-    risk_score = None
-    risk_category = "Unavailable"
-
-
-st.caption(
-    "Risk assessment is based on rule-based heuristics. "
-    "It is not an ML-predicted churn probability."
+st.info(
+    "This page displays the selected record and its known attributes. "
+    "It does not assign an individual risk score using arbitrary rules. "
+    "Use the Churn Prediction module for a trained model-based prediction."
 )
 
+if not has_churn_target:
 
-# =====================================
-# RETENTION RECOMMENDATIONS
-# =====================================
-
-st.divider()
-
-st.subheader("🎯 Retention Recommendations")
-
-try:
-
-    recommendations = get_retention_recommendations(
-        customer
-    )
-
-    if recommendations:
-
-        for index, recommendation in enumerate(
-            recommendations,
-            start=1
-        ):
-
-            st.info(
-                f"**Recommendation {index}**\n\n"
-                f"{recommendation}"
-            )
-
-    else:
-
-        st.success(
-            "No specific retention recommendations "
-            "are available for this customer."
-        )
-
-except Exception as error:
-
-    st.warning(
-        f"Recommendations unavailable: {error}"
-    )
-
-
-# =====================================
-# CUSTOMER CHARGES ANALYSIS
-# =====================================
-
-st.divider()
-
-st.subheader("💰 Customer Charges Analysis")
-
-if pd.notna(monthly_charges):
-
-    comparison_data = pd.DataFrame({
-        "Charge Type": [
-            "Monthly Charges",
-            "Total Charges"
-        ],
-        "Amount": [
-            monthly_charges,
-            total_charges if pd.notna(total_charges) else 0
-        ]
-    })
-
-    fig = px.bar(
-        comparison_data,
-        x="Charge Type",
-        y="Amount",
-        color="Charge Type",
-        text_auto=".2f",
-        title="Individual Customer Charges"
-    )
-
-    st.plotly_chart(
-        style_chart(fig),
-        use_container_width=True
+    st.caption(
+        "Individual churn assessment is unavailable without a confirmed target."
     )
 
 else:
 
+    st.caption(
+        "Historical churn status is available, but it is not the same "
+        "as a prediction of future churn."
+    )
+
+
+# =====================================
+# RETENTION INFORMATION
+# =====================================
+
+st.divider()
+
+st.subheader("🎯 Customer Insights")
+
+if has_churn_target:
+
+    if pd.notna(customer["_churn_flag"]):
+
+        if int(customer["_churn_flag"]) == 1:
+
+            st.warning(
+                "This record is labelled as churned. "
+                "Historical churn status alone cannot establish "
+                "the reason for leaving."
+            )
+
+        else:
+
+            st.success(
+                "This record is labelled as non-churned. "
+                "Continue monitoring customer experience using "
+                "relevant business indicators."
+            )
+
+    else:
+
+        st.info(
+            "No confirmed churn label is available for this record."
+        )
+
+else:
+
     st.info(
-        "Charge comparison is unavailable because "
-        "monthly charges are missing."
+        "Retention recommendations require a confirmed churn target "
+        "and suitable business context. No unsupported recommendation "
+        "has been generated."
+    )
+
+
+# =====================================
+# NUMERIC ATTRIBUTE ANALYSIS
+# =====================================
+
+st.divider()
+
+st.subheader("📈 Numeric Attribute Analysis")
+
+if numeric_profile_columns:
+
+    selected_numeric_column = st.selectbox(
+        "Select numeric attribute",
+        numeric_profile_columns,
+        key=f"profile_numeric_{dataset_key}"
+    )
+
+    numeric_series = pd.to_numeric(
+        df[selected_numeric_column],
+        errors="coerce"
+    )
+
+    valid_values = numeric_series.dropna()
+
+    if not valid_values.empty:
+
+        comparison_data = pd.DataFrame({
+            "Statistic": [
+                "Selected Record",
+                "Dataset Average",
+                "Dataset Median"
+            ],
+            "Value": [
+                pd.to_numeric(
+                    pd.Series([customer[selected_numeric_column]]),
+                    errors="coerce"
+                ).iloc[0],
+                valid_values.mean(),
+                valid_values.median()
+            ]
+        })
+
+        fig = px.bar(
+            comparison_data,
+            x="Statistic",
+            y="Value",
+            color="Statistic",
+            text_auto=".2f",
+            title=f"{selected_numeric_column}: Record vs Dataset"
+        )
+
+        st.plotly_chart(
+            style_chart(fig),
+            use_container_width=True
+        )
+
+        st.caption(
+            "This is a descriptive comparison, not a risk or performance score."
+        )
+
+    else:
+
+        st.info(
+            "No valid numeric values are available in this column."
+        )
+
+else:
+
+    st.info(
+        "Numeric comparison is unavailable for this dataset."
     )
 
 
@@ -515,46 +537,39 @@ else:
 
 st.divider()
 
-st.subheader("📥 Export Customer Profile")
+st.subheader("📥 Export Record Profile")
 
-export_details = {
-    "Customer ID": selected_id,
-    "Gender": customer["gender"],
-    "Senior Citizen": customer["SeniorCitizen"],
-    "Partner": customer["Partner"],
-    "Dependents": customer["Dependents"],
-    "Tenure": tenure_display,
-    "Phone Service": customer["PhoneService"],
-    "Internet Service": customer["InternetService"],
-    "Contract": customer["Contract"],
-    "Payment Method": customer["PaymentMethod"],
-    "Paperless Billing": customer["PaperlessBilling"],
-    "Monthly Charges": monthly_display,
-    "Total Charges": total_charges_display,
-    "Churn Status": customer["Churn"],
-    "Risk Score": (
-        f"{risk_score:.0f}"
-        if risk_score is not None
-        else "Unavailable"
-    ),
-    "Risk Category": risk_category
-}
-
-export_df = pd.DataFrame(
-    export_details.items(),
-    columns=["Attribute", "Value"]
-)
+export_df = pd.DataFrame({
+    "Attribute": profile_columns,
+    "Value": [
+        display_value(customer[column])
+        for column in profile_columns
+    ]
+})
 
 csv_data = export_df.to_csv(
     index=False
-).encode("utf-8")
+).encode("utf-8-sig")
+
+record_identifier = (
+    display_value(customer[id_column])
+    if id_column
+    else f"record_{selected_record + 1}"
+)
+
+safe_identifier = "".join(
+    character
+    if character.isalnum() or character in ("-", "_")
+    else "_"
+    for character in record_identifier
+)
 
 st.download_button(
-    label="Download Customer Profile (CSV)",
+    label="Download Record Profile (CSV)",
     data=csv_data,
-    file_name=f"{selected_id}_profile.csv",
+    file_name=f"{safe_identifier}_profile.csv",
     mime="text/csv",
-    key="download_customer_profile"
+    key=f"profile_download_{dataset_key}_{selected_record}"
 )
 
 
@@ -565,6 +580,6 @@ st.download_button(
 st.divider()
 
 st.caption(
-    "ChurnWatch | Customer Intelligence | "
-    "Python, MySQL, Pandas, Plotly and Streamlit"
+    "ChurnWatch | Universal Customer Intelligence | "
+    "Python, Pandas, Plotly and Streamlit"
 )

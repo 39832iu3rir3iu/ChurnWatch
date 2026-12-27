@@ -1,11 +1,12 @@
 
 import streamlit as st
 import pandas as pd
+import plotly.express as px
 
-from src.data_loader import load_data
+from src.dataset_manager import get_active_dataset
 from src.churn_model import (
-    train_and_compare_models,
-    save_best_model
+    train_custom_churn_model,
+    save_custom_best_model
 )
 
 
@@ -21,27 +22,7 @@ st.set_page_config(
 
 
 # =====================================
-# MODEL TRAINING AND CACHING
-# =====================================
-
-@st.cache_resource(show_spinner=False)
-def get_model_evaluation():
-
-    df = load_data(source="csv")
-
-    result = train_and_compare_models(df)
-
-    saved_model = save_best_model(result)
-
-    return {
-        "result": result,
-        "saved_model": saved_model,
-        "total_records": len(df)
-    }
-
-
-# =====================================
-# HEADER
+# LOAD ACTIVE DATASET
 # =====================================
 
 st.title("📊 Model Evaluation")
@@ -53,6 +34,171 @@ st.caption(
 
 st.divider()
 
+try:
+    df, config = get_active_dataset()
+
+    if df is None or df.empty:
+        st.warning("No active dataset available.")
+        st.stop()
+
+    if config is None:
+        st.warning(
+            "Dataset configuration is unavailable. "
+            "Please select your dataset again."
+        )
+        st.stop()
+
+except Exception as error:
+    st.error(f"Unable to load active dataset: {error}")
+    st.stop()
+
+
+df = df.copy()
+
+dataset_name = config.get("dataset_name", "Active Dataset")
+dataset_key = config.get("dataset_key", "default")
+
+target_column = config.get("target_column")
+positive_label = config.get("positive_label")
+id_column = config.get("id_column")
+
+st.info(f"Active Dataset: **{dataset_name}**")
+
+
+# =====================================
+# VALIDATE CHURN TARGET
+# =====================================
+
+has_churn_target = (
+    config.get("has_churn_target", False)
+    and target_column is not None
+    and target_column in df.columns
+    and positive_label is not None
+)
+
+if not has_churn_target:
+
+    st.warning(
+        "Model evaluation is unavailable because this dataset "
+        "does not have a confirmed binary churn/attrition target "
+        "and positive class."
+    )
+
+    st.subheader("Dataset Overview")
+
+    c1, c2, c3 = st.columns(3)
+
+    c1.metric("Records", f"{len(df):,}")
+    c2.metric("Columns", f"{len(df.columns):,}")
+    c3.metric("Numeric Columns", f"{len(df.select_dtypes(include='number').columns):,}")
+
+    st.dataframe(
+        df.head(100),
+        use_container_width=True
+    )
+
+    st.stop()
+
+
+# =====================================
+# TARGET VALIDATION
+# =====================================
+
+df = df.dropna(subset=[target_column]).reset_index(drop=True)
+
+target_values = (
+    df[target_column]
+    .astype(str)
+    .str.strip()
+)
+
+unique_values = target_values.unique().tolist()
+
+if len(unique_values) != 2:
+
+    st.error(
+        "Model evaluation requires exactly two target classes. "
+        f"Detected classes: {unique_values}"
+    )
+
+    st.stop()
+
+
+positive_count = int(
+    (target_values == str(positive_label).strip()).sum()
+)
+
+negative_count = len(df) - positive_count
+
+if positive_count == 0 or negative_count == 0:
+
+    st.error(
+        "Both positive and negative target classes must contain "
+        "records for model evaluation."
+    )
+
+    st.stop()
+
+
+if min(positive_count, negative_count) < 2:
+
+    st.error(
+        "Not enough examples in the minority target class "
+        "for a reliable train-test split. Add more labelled records."
+    )
+
+    st.stop()
+
+
+# =====================================
+# DATASET METRICS
+# =====================================
+
+c1, c2, c3 = st.columns(3)
+
+c1.metric("Dataset Records", f"{len(df):,}")
+c2.metric("Positive Class Records", f"{positive_count:,}")
+c3.metric(
+    "Historical Positive Rate",
+    f"{positive_count / len(df) * 100:.2f}%"
+)
+
+st.caption(
+    f"Target: {target_column} | "
+    f"Positive class: {positive_label}"
+)
+
+st.divider()
+
+
+# =====================================
+# TRAINING AND EVALUATION
+# =====================================
+
+@st.cache_resource(show_spinner=False)
+def get_model_evaluation(
+    active_dataset_key,
+    _active_df,
+    active_target,
+    active_positive_label,
+    active_id_column
+):
+
+    training_result = train_custom_churn_model(
+        _active_df.copy(),
+        target_column=active_target,
+        positive_label=active_positive_label,
+        id_column=active_id_column
+    )
+
+    saved_model = save_custom_best_model(training_result)
+
+    return {
+        "result": training_result,
+        "saved_model": saved_model,
+        "total_records": len(_active_df),
+        "dataset_key": active_dataset_key
+    }
 
 
 # =====================================
@@ -64,104 +210,99 @@ st.subheader("Model Training Status")
 try:
 
     with st.spinner(
-        "Training Logistic Regression and Decision Tree Ensemble..."
+        f"Training models for {dataset_name}..."
     ):
-        evaluation = get_model_evaluation()
+
+        evaluation = get_model_evaluation(
+            dataset_key,
+            df,
+            target_column,
+            positive_label,
+            id_column
+        )
 
     result = evaluation["result"]
     saved_model = evaluation["saved_model"]
 
     results = result["results"]
 
+    if results is None or results.empty:
+        st.error("No evaluation metrics were generated.")
+        st.stop()
+
+    required_metrics = [
+        "Accuracy",
+        "Precision",
+        "Recall",
+        "F1 Score",
+        "ROC-AUC"
+    ]
+
+    missing_metrics = [
+        metric for metric in required_metrics
+        if metric not in results.columns
+    ]
+
+    if missing_metrics:
+        st.error(
+            f"Evaluation results are missing metrics: {missing_metrics}"
+        )
+        st.stop()
+
     st.success(
-        "Both machine learning models trained successfully!"
+        f"Model evaluation completed for {dataset_name}."
     )
 
 except Exception as error:
 
-    st.error(
-        "Model evaluation could not be completed."
-    )
-
+    st.error("Model evaluation could not be completed.")
     st.exception(error)
 
     st.info(
-        "Check the dataset, dependencies and terminal error."
+        "Check target labels, available features, dataset size "
+        "and model training errors."
     )
 
     st.stop()
-
-
-
-# =====================================
-# MODEL STATUS
-# =====================================
-
-col1, col2, col3 = st.columns(3)
-
-with col1:
-    st.metric(
-        "Model Status",
-        "Trained"
-    )
-
-with col2:
-    st.metric(
-        "Evaluation Status",
-        "Completed"
-    )
-
-with col3:
-    st.metric(
-        "Dataset Records",
-        f"{evaluation['total_records']:,}"
-    )
-
-st.divider()
 
 
 # =====================================
 # BEST MODEL
 # =====================================
 
-st.subheader("Best Performing Model")
-
 best_model_name = saved_model["model_name"]
 
-best_f1 = results.loc[
-    best_model_name, "F1 Score"
-]
+if best_model_name not in results.index:
 
-best_accuracy = results.loc[
-    best_model_name, "Accuracy"
-]
+    st.error(
+        "The selected model is not present in the evaluation results."
+    )
+    st.stop()
+
+
+best_accuracy = float(
+    results.loc[best_model_name, "Accuracy"]
+)
+
+best_f1 = float(
+    results.loc[best_model_name, "F1 Score"]
+)
+
+st.subheader("Best Performing Model")
 
 col1, col2, col3 = st.columns(3)
 
-with col1:
-    st.metric(
-        "Selected Model",
-        best_model_name
-    )
-
-with col2:
-    st.metric(
-        "Best Model Accuracy",
-        f"{best_accuracy}%"
-    )
-
-with col3:
-    st.metric(
-        "Best Model F1 Score",
-        f"{best_f1}%"
-    )
+col1.metric("Selected Model", best_model_name)
+col2.metric("Best Model Accuracy", f"{best_accuracy:.2f}%")
+col3.metric("Best Model F1 Score", f"{best_f1:.2f}%")
 
 st.success(
     f"{best_model_name} selected based on the highest F1 Score."
 )
 
 st.caption(
-    f"Saved model location: {saved_model['model_path']}"
+    f"Dataset: {dataset_name} | "
+    f"Saved model location: {saved_model.get('model_path', 'Managed by model module')}"
 )
 
 st.divider()
@@ -174,11 +315,19 @@ st.divider()
 st.subheader("Model Performance Metrics")
 
 st.write(
-    "Performance comparison using the unseen test dataset."
+    "Performance comparison using the test dataset."
 )
 
+display_results = results.copy()
+
+for metric in required_metrics:
+    display_results[metric] = pd.to_numeric(
+        display_results[metric],
+        errors="coerce"
+    ).round(2)
+
 st.dataframe(
-    results,
+    display_results,
     use_container_width=True
 )
 
@@ -195,68 +344,101 @@ st.divider()
 
 st.subheader("Model Performance Comparison")
 
-chart_metrics = results[
-    ["Accuracy", "Precision", "Recall", "F1 Score", "ROC-AUC"]
-]
+chart_metrics = display_results[required_metrics]
 
-st.bar_chart(
-    chart_metrics,
-    y_label="Score (%)",
-    height=400
+fig = px.bar(
+    chart_metrics.reset_index(names="Model"),
+    x="Model",
+    y=required_metrics,
+    barmode="group",
+    title="Comparison of Classification Metrics",
+    labels={
+        "value": "Score (%)",
+        "variable": "Metric"
+    }
+)
+
+fig.update_layout(
+    template="plotly_white",
+    height=420,
+    margin=dict(l=20, r=20, t=60, b=20)
+)
+
+st.plotly_chart(
+    fig,
+    use_container_width=True
 )
 
 st.divider()
 
 
 # =====================================
-# CONFUSION MATRIX
+# CONFUSION MATRICES
 # =====================================
 
 st.subheader("Confusion Matrix")
 
 st.write(
-    "The confusion matrix shows how correctly each model "
-    "identified churn and non-churn customers."
+    "The confusion matrix compares actual target classes "
+    "with the model's predicted classes."
 )
 
-matrix_col1, matrix_col2 = st.columns(2)
+confusion_matrices = result.get("confusion_matrices", {})
 
-model_columns = [
-    ("Logistic Regression", matrix_col1),
-    ("Random Forest", matrix_col2)
-]
+model_names = list(confusion_matrices.keys())
 
-for model_name, column in model_columns:
+if not model_names:
 
-    with column:
+    st.info("Confusion matrices are not available.")
 
-        st.markdown(f"**{model_name}**")
+else:
 
-        matrix = result["confusion_matrices"][model_name]
+    matrix_columns = st.columns(
+        min(2, len(model_names))
+    )
 
-        matrix_df = pd.DataFrame(
-            matrix,
-            index=[
-                "Actual: No Churn",
-                "Actual: Churn"
-            ],
-            columns=[
-                "Predicted: No Churn",
-                "Predicted: Churn"
+    for index, current_model in enumerate(model_names):
+
+        with matrix_columns[index % len(matrix_columns)]:
+
+            st.markdown(f"**{current_model}**")
+
+            matrix = confusion_matrices[current_model]
+
+            matrix = pd.DataFrame(matrix)
+
+            if matrix.shape != (2, 2):
+
+                st.warning(
+                    "This model did not return a 2×2 confusion matrix."
+                )
+
+                continue
+
+            matrix.index = [
+                "Actual: Negative",
+                "Actual: Positive"
             ]
-        )
 
-        st.dataframe(
-            matrix_df,
-            use_container_width=True
-        )
+            matrix.columns = [
+                "Predicted: Negative",
+                "Predicted: Positive"
+            ]
 
-        tn, fp, fn, tp = matrix.ravel()
+            st.dataframe(
+                matrix,
+                use_container_width=True
+            )
 
-        st.write(f"True Negative: {tn}")
-        st.write(f"False Positive: {fp}")
-        st.write(f"False Negative: {fn}")
-        st.write(f"True Positive: {tp}")
+            tn = int(matrix.iloc[0, 0])
+            fp = int(matrix.iloc[0, 1])
+            fn = int(matrix.iloc[1, 0])
+            tp = int(matrix.iloc[1, 1])
+
+            st.write(f"True Negative: {tn}")
+            st.write(f"False Positive: {fp}")
+            st.write(f"False Negative: {fn}")
+            st.write(f"True Positive: {tp}")
 
 st.divider()
 
@@ -267,65 +449,35 @@ st.divider()
 
 st.subheader("Business Interpretation")
 
-logistic_recall = results.loc[
-    "Logistic Regression", "Recall"
-]
+recall_values = pd.to_numeric(
+    results["Recall"],
+    errors="coerce"
+)
 
-random_forest_recall = results.loc[
-    "Random Forest", "Recall"
-]
+f1_values = pd.to_numeric(
+    results["F1 Score"],
+    errors="coerce"
+)
 
-logistic_f1 = results.loc[
-    "Logistic Regression", "F1 Score"
-]
+best_recall_model = recall_values.idxmax()
+best_f1_model = f1_values.idxmax()
 
-random_forest_f1 = results.loc[
-    "Random Forest", "F1 Score"
-]
+st.info(
+    f"**Highest Recall:** {best_recall_model}. "
+    "This model identified the highest proportion of actual "
+    "positive-class records in the evaluation."
+)
 
-if logistic_recall > random_forest_recall:
-
-    st.info(
-        "Logistic Regression identifies a higher proportion "
-        "of actual churn customers in this evaluation."
-    )
-
-elif random_forest_recall > logistic_recall:
-
-    st.info(
-        "Random Forest identifies a higher proportion "
-        "of actual churn customers in this evaluation."
-    )
-
-else:
-
-    st.info(
-        "Both models have equal recall in this evaluation."
-    )
-
-
-if logistic_f1 > random_forest_f1:
-
-    st.write(
-        "Logistic Regression has the higher F1 Score."
-    )
-
-elif random_forest_f1 > logistic_f1:
-
-    st.write(
-        "Random Forest has the higher F1 Score."
-    )
-
-else:
-
-    st.write(
-        "Both models have equal F1 Scores."
-    )
-
+st.info(
+    f"**Highest F1 Score:** {best_f1_model}. "
+    "This model achieved the strongest balance between "
+    "precision and recall."
+)
 
 st.warning(
-    "These results are based on a single 80:20 train-test split. "
-    "Model performance may vary on new customer data."
+    "These results are based on the model's train-test evaluation. "
+    "Performance on genuinely new data may differ. "
+    "A single split does not guarantee generalisation."
 )
 
 st.divider()
@@ -339,41 +491,42 @@ st.subheader("Model Evaluation Workflow")
 
 workflow = [
     (
-        "1. Dataset Preparation",
-        "Customer features and churn labels are prepared."
+        "1. Dataset Selection",
+        "The currently active dataset is selected."
     ),
     (
-        "2. Train-Test Split",
-        "80% data is used for training and 20% for testing."
+        "2. Target Validation",
+        "The configured binary target and positive class are validated."
     ),
     (
-        "3. Data Preprocessing",
-        "Missing values, scaling and categorical encoding "
-        "are handled through pipelines."
+        "3. Feature Preparation",
+        "The target and configured ID column are excluded from features."
     ),
     (
-        "4. Model Training",
-        "Logistic Regression and Random Forest are trained."
+        "4. Train-Test Split",
+        "The model module separates data for training and evaluation."
     ),
     (
-        "5. Model Evaluation",
-        "Classification metrics and confusion matrices "
-        "are calculated."
+        "5. Model Training",
+        "The available classification models are trained."
     ),
     (
-        "6. Best Model Selection",
+        "6. Model Evaluation",
+        "Accuracy, precision, recall, F1 Score and ROC-AUC are calculated."
+    ),
+    (
+        "7. Model Selection",
         "The model with the highest F1 Score is selected."
     ),
     (
-        "7. Model Saving",
-        "The selected model is saved as a Joblib file."
+        "8. Model Saving",
+        "The selected custom model is saved through the model module."
     )
 ]
 
 for title, description in workflow:
 
     with st.container(border=True):
-
         st.markdown(f"**{title}**")
         st.write(description)
 
@@ -384,12 +537,12 @@ for title, description in workflow:
 
 with st.expander("Model and Evaluation Details"):
 
+    st.write("**Active dataset:**", dataset_name)
+    st.write("**Target column:**", target_column)
+    st.write("**Positive class:**", positive_label)
+    st.write("**Selected model:**", best_model_name)
+
     st.markdown("""
-    **Algorithms used:**
-
-    - Logistic Regression
-    - Random Forest Classifier
-
     **Evaluation metrics:**
 
     - Accuracy
@@ -398,22 +551,17 @@ with st.expander("Model and Evaluation Details"):
     - F1 Score
     - ROC-AUC
 
-    **Preprocessing techniques:**
+    **Important notes:**
 
-    - Median imputation for numerical columns
-    - Most frequent imputation for categorical columns
-    - Standard Scaling
-    - One-Hot Encoding
-
-    **Model selection:**
-
-    The model with the highest F1 Score is selected
-    and saved for future use.
+    - The target and ID fields are excluded from model features.
+    - Preprocessing and model implementation are managed by the model module.
+    - The highest F1 Score determines the selected model.
+    - Evaluation metrics are not a guarantee of future performance.
     """)
 
     st.write(
         "Saved model:",
-        saved_model["model_path"]
+        saved_model.get("model_path", "Managed by model module")
     )
 
 
@@ -424,6 +572,6 @@ with st.expander("Model and Evaluation Details"):
 st.divider()
 
 st.caption(
-    "ChurnWatch | Model Evaluation | "
-    "Python, Pandas, Streamlit and Scikit-learn"
+    "ChurnWatch | Dataset-Aware Model Evaluation | "
+    "Python, Pandas, Streamlit and Plotly"
 )

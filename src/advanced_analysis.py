@@ -1,183 +1,438 @@
 
-import streamlit as st
-import plotly.express as px
-
-from src.data_loader import load_data
-from src.advanced_analysis import (
-    calculate_retention_analysis,
-    calculate_customer_lifetime_value,
-    calculate_churn_risk_score,
-    calculate_revenue_exposure
-)
+import pandas as pd
 
 
-st.set_page_config(
-    page_title="Advanced Analytics | ChurnWatch",
-    page_icon="📊",
-    layout="wide"
-)
+# =====================================
+# COMMON HELPERS
+# =====================================
+
+def normalize_label(value):
+    """Normalize target labels for safe comparison."""
+
+    if pd.isna(value):
+        return None
+
+    return str(value).strip().casefold()
 
 
-st.title("Advanced Customer Analytics")
+def validate_dataframe(df):
+    """Validate input dataset."""
 
-st.write(
-    "Explore customer retention, historical value, "
-    "rule-based churn risk and revenue exposure."
-)
-
-st.divider()
-
-
-# Load data
-@st.cache_data(ttl=300)
-def get_data():
-    return load_data(source="csv")
-
-
-try:
-    df = get_data()
+    if not isinstance(df, pd.DataFrame):
+        raise TypeError(
+            "Input must be a pandas DataFrame."
+        )
 
     if df.empty:
-        st.warning("No customer data available.")
-        st.stop()
+        raise ValueError(
+            "Dataset is empty."
+        )
 
-except Exception as error:
-    st.error(f"Unable to load customer data: {error}")
-    st.stop()
-
-
-# Retention Analysis
-retention = calculate_retention_analysis(df)
-
-st.subheader("Customer Retention Analysis")
-
-c1, c2, c3 = st.columns(3)
-
-c1.metric(
-    "Total Customers",
-    f"{retention['total_customers']:,}"
-)
-
-c2.metric(
-    "Retained Customers",
-    f"{retention['retained_customers']:,}"
-)
-
-c3.metric(
-    "Retention Rate",
-    f"{retention['retention_rate']:.2f}%"
-)
+    return df.copy()
 
 
-# CLV
-st.divider()
+def get_target_mask(df, target_column, positive_label):
+    """
+    Return valid positive and negative target masks.
 
-st.subheader("Historical Customer Value")
+    Returns None when a valid binary target is unavailable.
+    """
 
-clv = calculate_customer_lifetime_value(df)
+    if not target_column or target_column not in df.columns:
+        return None
 
-st.metric(
-    "Average Historical Value Proxy",
-    f"${clv:,.2f}"
-)
+    if positive_label is None:
+        return None
 
-st.caption(
-    "Calculated as Monthly Charges × Tenure. "
-    "This is a historical estimate, not predicted future value."
-)
+    normalized = df[target_column].map(
+        normalize_label
+    )
 
+    classes = normalized.dropna().unique()
 
-# Revenue Exposure
-st.divider()
+    if len(classes) != 2:
+        return None
 
-st.subheader("Revenue Exposure Analysis")
+    positive_value = normalize_label(
+        positive_label
+    )
 
-exposure = calculate_revenue_exposure(df)
+    if positive_value not in classes:
+        return None
 
-c1, c2, c3 = st.columns(3)
+    valid_mask = normalized.notna()
 
-c1.metric(
-    "Churned Customers",
-    f"{exposure['churned_customers']:,}"
-)
+    positive_mask = (
+        valid_mask
+        & (normalized == positive_value)
+    )
 
-c2.metric(
-    "Historical Monthly Charges",
-    f"${exposure['monthly_charges_exposure']:,.2f}"
-)
+    negative_mask = (
+        valid_mask
+        & (normalized != positive_value)
+    )
 
-c3.metric(
-    "Average Monthly Charges",
-    f"${exposure['average_monthly_charges']:,.2f}"
-)
-
-
-# Risk Analysis
-st.divider()
-
-st.subheader("Customer Churn Risk Analysis")
-
-risk_df = calculate_churn_risk_score(df)
-
-risk_counts = (
-    risk_df["Risk_Category"]
-    .value_counts()
-    .reindex(["Low", "Medium", "High"], fill_value=0)
-    .reset_index()
-)
-
-risk_counts.columns = ["Risk Category", "Customers"]
-
-fig = px.bar(
-    risk_counts,
-    x="Risk Category",
-    y="Customers",
-    color="Risk Category",
-    text_auto=True,
-    title="Customer Distribution by Risk Category"
-)
-
-st.plotly_chart(
-    fig,
-    use_container_width=True
-)
+    return {
+        "normalized_target": normalized,
+        "valid_mask": valid_mask,
+        "positive_mask": positive_mask,
+        "negative_mask": negative_mask,
+        "positive_count": int(positive_mask.sum()),
+        "negative_count": int(negative_mask.sum()),
+        "valid_count": int(valid_mask.sum())
+    }
 
 
-# Customer Risk Table
-st.subheader("Customer Risk Details")
+# =====================================
+# 1. RETENTION ANALYSIS
+# =====================================
 
-st.dataframe(
-    risk_df[
-        [
-            "customerID",
-            "Contract",
-            "tenure",
-            "MonthlyCharges",
-            "Risk_Score",
-            "Risk_Category"
-        ]
-    ].sort_values(
-        by="Risk_Score",
-        ascending=False
-    ),
-    use_container_width=True,
-    hide_index=True
-)
+def calculate_retention_analysis(
+    df,
+    target_column=None,
+    positive_label=None
+):
+    """
+    Calculate retention metrics from a confirmed binary target.
+
+    Positive target = event of interest, such as churn,
+    attrition or dropout.
+
+    Retained records are the opposite class.
+    """
+
+    df = validate_dataframe(df)
+
+    target_data = get_target_mask(
+        df,
+        target_column,
+        positive_label
+    )
+
+    if target_data is None:
+
+        return {
+            "available": False,
+            "reason": (
+                "A confirmed binary target and positive label "
+                "are required for retention analysis."
+            ),
+            "total_customers": len(df),
+            "retained_customers": None,
+            "churned_customers": None,
+            "retention_rate": None,
+            "positive_target_rate": None
+        }
+
+    total = target_data["valid_count"]
+
+    positive_count = target_data["positive_count"]
+
+    retained_count = target_data["negative_count"]
+
+    retention_rate = (
+        retained_count / total * 100
+        if total
+        else 0
+    )
+
+    positive_rate = (
+        positive_count / total * 100
+        if total
+        else 0
+    )
+
+    return {
+        "available": True,
+        "total_customers": total,
+        "retained_customers": retained_count,
+        "churned_customers": positive_count,
+        "retention_rate": round(retention_rate, 2),
+        "positive_target_rate": round(positive_rate, 2)
+    }
 
 
-# Download
-csv_data = risk_df.to_csv(index=False).encode("utf-8")
+# =====================================
+# 2. HISTORICAL CUSTOMER VALUE
+# =====================================
 
-st.download_button(
-    "Download Customer Risk Analysis",
-    data=csv_data,
-    file_name="ChurnWatch_Customer_Risk.csv",
-    mime="text/csv"
-)
+def calculate_customer_lifetime_value(
+    df,
+    financial_column=None,
+    duration_column=None
+):
+    """
+    Calculate a historical value proxy.
+
+    When both mapped columns are available:
+        Financial Value × Duration
+
+    This is only a proxy, not predicted future CLV.
+    """
+
+    df = validate_dataframe(df)
+
+    if (
+        not financial_column
+        or financial_column not in df.columns
+    ):
+        return {
+            "available": False,
+            "reason": (
+                "A mapped financial column is required."
+            ),
+            "average_historical_value": None,
+            "total_historical_value": None,
+            "valid_records": 0
+        }
+
+    financial = pd.to_numeric(
+        df[financial_column],
+        errors="coerce"
+    )
+
+    # If duration is not mapped, report the financial
+    # column's average and total without inventing CLV.
+    if (
+        not duration_column
+        or duration_column not in df.columns
+    ):
+
+        valid = financial.dropna()
+
+        if valid.empty:
+            return {
+                "available": False,
+                "reason": (
+                    "The mapped financial column has no "
+                    "valid numeric values."
+                ),
+                "average_historical_value": None,
+                "total_historical_value": None,
+                "valid_records": 0
+            }
+
+        return {
+            "available": True,
+            "calculation_type": "Financial value summary",
+            "average_historical_value": round(
+                float(valid.mean()), 2
+            ),
+            "total_historical_value": round(
+                float(valid.sum()), 2
+            ),
+            "valid_records": int(valid.count()),
+            "duration_used": False
+        }
+
+    duration = pd.to_numeric(
+        df[duration_column],
+        errors="coerce"
+    )
+
+    valid_mask = (
+        financial.notna()
+        & duration.notna()
+        & (duration >= 0)
+    )
+
+    # Negative financial values can be valid in some
+    # domains, so they are not automatically removed.
+    historical_values = (
+        financial[valid_mask]
+        * duration[valid_mask]
+    )
+
+    if historical_values.empty:
+        return {
+            "available": False,
+            "reason": (
+                "No valid financial and duration pairs found."
+            ),
+            "average_historical_value": None,
+            "total_historical_value": None,
+            "valid_records": 0
+        }
+
+    return {
+        "available": True,
+        "calculation_type": (
+            "Financial value multiplied by duration"
+        ),
+        "average_historical_value": round(
+            float(historical_values.mean()), 2
+        ),
+        "total_historical_value": round(
+            float(historical_values.sum()), 2
+        ),
+        "valid_records": int(
+            historical_values.count()
+        ),
+        "duration_used": True
+    }
 
 
-st.divider()
+# =====================================
+# 3. MODEL-INDEPENDENT RISK DATA
+# =====================================
 
-st.caption(
-    "ChurnWatch | Advanced Customer Analytics"
-)
+def calculate_churn_risk_score(
+    df,
+    probability_column=None,
+    id_column=None
+):
+    """
+    Prepare risk categories from existing model probabilities.
+
+    Does not invent risk scores using fixed telecom rules.
+
+    probability_column must contain probabilities from 0 to 1.
+    """
+
+    df = validate_dataframe(df)
+
+    if (
+        not probability_column
+        or probability_column not in df.columns
+    ):
+
+        result = df.copy()
+
+        result["Risk_Score"] = pd.NA
+
+        result["Risk_Category"] = "Unavailable"
+
+        return result
+
+    probabilities = pd.to_numeric(
+        df[probability_column],
+        errors="coerce"
+    )
+
+    valid_probability = (
+        probabilities.notna()
+        & probabilities.between(0, 1)
+    )
+
+    result = df.copy()
+
+    result["Risk_Score"] = (
+        probabilities * 100
+    ).where(valid_probability)
+
+    result["Risk_Category"] = "Unavailable"
+
+    result.loc[
+        valid_probability
+        & (probabilities < 0.30),
+        "Risk_Category"
+    ] = "Low"
+
+    result.loc[
+        valid_probability
+        & (probabilities >= 0.30)
+        & (probabilities < 0.70),
+        "Risk_Category"
+    ] = "Medium"
+
+    result.loc[
+        valid_probability
+        & (probabilities >= 0.70),
+        "Risk_Category"
+    ] = "High"
+
+    return result
+
+
+# =====================================
+# 4. FINANCIAL EXPOSURE ANALYSIS
+# =====================================
+
+def calculate_revenue_exposure(
+    df,
+    target_column=None,
+    positive_label=None,
+    financial_column=None
+):
+    """
+    Calculate financial exposure associated with
+    positive target records.
+
+    Requires an explicitly mapped financial column
+    and a confirmed binary target.
+    """
+
+    df = validate_dataframe(df)
+
+    if (
+        not financial_column
+        or financial_column not in df.columns
+    ):
+
+        return {
+            "available": False,
+            "reason": (
+                "A mapped financial column is required."
+            ),
+            "positive_target_records": None,
+            "financial_exposure": None,
+            "average_financial_value": None
+        }
+
+    target_data = get_target_mask(
+        df,
+        target_column,
+        positive_label
+    )
+
+    if target_data is None:
+
+        return {
+            "available": False,
+            "reason": (
+                "A confirmed binary target and positive "
+                "label are required."
+            ),
+            "positive_target_records": None,
+            "financial_exposure": None,
+            "average_financial_value": None
+        }
+
+    financial = pd.to_numeric(
+        df[financial_column],
+        errors="coerce"
+    )
+
+    positive_mask = (
+        target_data["positive_mask"]
+        & financial.notna()
+    )
+
+    positive_values = financial[positive_mask]
+
+    if positive_values.empty:
+
+        return {
+            "available": False,
+            "reason": (
+                "No valid financial values found for "
+                "positive target records."
+            ),
+            "positive_target_records": 0,
+            "financial_exposure": None,
+            "average_financial_value": None
+        }
+
+    return {
+        "available": True,
+        "positive_target_records": int(
+            positive_mask.sum()
+        ),
+        "financial_exposure": round(
+            float(positive_values.sum()), 2
+        ),
+        "average_financial_value": round(
+            float(positive_values.mean()), 2
+        ),
+        "financial_column": financial_column
+    }

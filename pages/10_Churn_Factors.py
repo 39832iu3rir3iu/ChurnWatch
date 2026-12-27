@@ -3,7 +3,7 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 
-from src.data_loader import load_data
+from src.dataset_manager import get_active_dataset
 from src.churn_factors import calculate_churn_factors
 
 
@@ -27,7 +27,12 @@ def style_chart(fig):
     fig.update_layout(
         template="plotly_white",
         height=400,
-        margin=dict(l=20, r=20, t=65, b=20),
+        margin=dict(
+            l=20,
+            r=20,
+            t=65,
+            b=20
+        ),
         title_font_size=18,
         legend_title_text=""
     )
@@ -36,27 +41,17 @@ def style_chart(fig):
 
 
 # =====================================
-# LOAD DATA
+# LOAD ACTIVE DATASET
 # =====================================
-
-@st.cache_data(ttl=300)
-def get_analysis_data():
-
-    df = load_data(source="csv")
-
-    factors = calculate_churn_factors(df)
-
-    return df, factors
-
 
 try:
 
-    df, factors = get_analysis_data()
+    df, config = get_active_dataset()
 
 except Exception as error:
 
     st.error(
-        f"Unable to load churn analysis: {error}"
+        f"Unable to load active dataset: {error}"
     )
 
     st.stop()
@@ -64,14 +59,270 @@ except Exception as error:
 
 if df is None or df.empty:
 
-    st.warning("No customer data available.")
+    st.warning(
+        "No active dataset is available. "
+        "Select a dataset from the sidebar."
+    )
+
+    st.stop()
+
+
+if not config:
+
+    st.warning(
+        "Dataset configuration is unavailable."
+    )
+
+    st.stop()
+
+
+df = df.copy().reset_index(drop=True)
+
+dataset_name = config.get(
+    "dataset_name",
+    "Active Dataset"
+)
+
+dataset_key = config.get("dataset_key")
+
+target_column = config.get("target_column")
+
+positive_label = config.get("positive_label")
+
+id_column = config.get("id_column")
+
+
+# =====================================
+# HEADER
+# =====================================
+
+st.title("📈 Customer Churn Factors")
+
+st.caption(
+    "Discover customer characteristics associated "
+    "with higher historical positive-target rates."
+)
+
+st.info(
+    f"Active Dataset: **{dataset_name}**"
+)
+
+st.divider()
+
+
+# =====================================
+# TARGET VALIDATION
+# =====================================
+
+has_churn_target = (
+    config.get("has_churn_target", False)
+    and target_column is not None
+    and target_column in df.columns
+    and positive_label is not None
+)
+
+if not has_churn_target:
+
+    st.warning(
+        "Factor analysis is unavailable because this dataset "
+        "does not have a confirmed binary churn, attrition "
+        "or dropout target."
+    )
+
+    st.subheader("Active Dataset Overview")
+
+    st.metric(
+        "Total Records",
+        f"{len(df):,}"
+    )
+
+    st.dataframe(
+        df.head(100),
+        use_container_width=True
+    )
+
+    st.caption(
+        "Select a valid binary target and confirm its positive "
+        "class in the Custom Dataset page to enable this analysis."
+    )
+
+    st.stop()
+
+
+df = df.dropna(
+    subset=[target_column]
+).reset_index(drop=True)
+
+
+if df.empty:
+
+    st.warning(
+        "No labelled records are available."
+    )
+
+    st.stop()
+
+
+# =====================================
+# VERIFY TARGET CLASSES
+# =====================================
+
+def normalize_label(value):
+
+    if pd.isna(value):
+        return None
+
+    return str(value).strip().casefold()
+
+
+positive_normalized = normalize_label(
+    positive_label
+)
+
+normalized_target = df[target_column].map(
+    normalize_label
+)
+
+target_classes = (
+    normalized_target.dropna().unique().tolist()
+)
+
+if len(target_classes) != 2:
+
+    st.error(
+        "Factor analysis requires exactly two target classes. "
+        f"Detected classes: {target_classes}"
+    )
+
+    st.stop()
+
+
+if positive_normalized not in target_classes:
+
+    st.error(
+        "Configured positive class does not match "
+        "the active dataset target values."
+    )
+
+    st.stop()
+
+
+positive_mask = (
+    normalized_target == positive_normalized
+)
+
+positive_count = int(
+    positive_mask.sum()
+)
+
+negative_count = len(df) - positive_count
+
+if positive_count == 0 or negative_count == 0:
+
+    st.error(
+        "Both positive and negative target classes "
+        "must be present."
+    )
+
+    st.stop()
+
+
+overall_positive_rate = (
+    positive_count / len(df)
+) * 100
+
+
+# =====================================
+# DETECT ANALYSIS COLUMNS
+# =====================================
+
+excluded_columns = {
+    target_column,
+    "_churn_flag",
+    "_churn_status"
+}
+
+if id_column:
+    excluded_columns.add(id_column)
+
+
+categorical_columns = [
+    column
+    for column in df.select_dtypes(
+        include=["object", "category", "string", "bool"]
+    ).columns
+    if column not in excluded_columns
+]
+
+
+# Include numeric columns with a small number of distinct values.
+# Examples: customer age group, account type code, binary indicators.
+
+for column in df.select_dtypes(
+    include=["number"]
+).columns:
+
+    if column in excluded_columns:
+        continue
+
+    unique_count = df[column].nunique(dropna=True)
+
+    if 2 <= unique_count <= 15:
+        categorical_columns.append(column)
+
+
+categorical_columns = list(
+    dict.fromkeys(categorical_columns)
+)
+
+
+if not categorical_columns:
+
+    st.warning(
+        "No suitable categorical or low-cardinality columns "
+        "were found for factor analysis."
+    )
+
+    st.info(
+        "General analytics are still available. "
+        "Factor analysis needs columns containing meaningful groups."
+    )
+
+    st.dataframe(
+        df.head(100),
+        use_container_width=True
+    )
+
+    st.stop()
+
+
+# =====================================
+# BUILD FACTOR DATA
+# =====================================
+
+try:
+
+    factors = calculate_churn_factors(
+        df=df,
+        target_column=target_column,
+        positive_label=positive_label,
+        categorical_columns=categorical_columns
+    )
+
+except Exception as error:
+
+    st.error(
+        f"Unable to calculate factor analysis: {error}"
+    )
 
     st.stop()
 
 
 if factors is None or factors.empty:
 
-    st.warning("No factor data available.")
+    st.warning(
+        "No valid factor analysis records were generated."
+    )
 
     st.stop()
 
@@ -89,8 +340,9 @@ required_columns = [
 ]
 
 missing_columns = [
-    col for col in required_columns
-    if col not in factors.columns
+    column
+    for column in required_columns
+    if column not in factors.columns
 ]
 
 if missing_columns:
@@ -104,12 +356,17 @@ if missing_columns:
 
 factors = factors.copy()
 
-for col in ["Customers", "Churned", "Churn_Rate"]:
+for column in [
+    "Customers",
+    "Churned",
+    "Churn_Rate"
+]:
 
-    factors[col] = pd.to_numeric(
-        factors[col],
+    factors[column] = pd.to_numeric(
+        factors[column],
         errors="coerce"
     )
+
 
 factors = factors.dropna(
     subset=[
@@ -121,67 +378,58 @@ factors = factors.dropna(
     ]
 )
 
+
 if factors.empty:
 
-    st.warning("No valid factor records available.")
+    st.warning(
+        "No valid factor records are available."
+    )
 
     st.stop()
 
 
 # =====================================
-# HEADER
+# HEADER KPIs
 # =====================================
 
-st.title("📈 Customer Churn Factors")
+st.subheader("Overall Dataset Analysis")
 
-st.caption(
-    "Discover customer characteristics associated "
-    "with higher historical churn rates."
-)
-
-st.divider()
-
-
-# =====================================
-# OVERALL KPI SECTION
-# =====================================
-
-total_customers = len(df)
-
-churned_customers = (
-    df["Churn"].astype(str).str.strip().str.lower() == "yes"
-).sum()
-
-overall_churn_rate = (
-    churned_customers / total_customers * 100
-    if total_customers > 0
-    else 0
-)
+total_records = len(df)
 
 total_factors = factors["Factor"].nunique()
 
-c1, c2, c3 = st.columns(3)
+c1, c2, c3, c4 = st.columns(4)
 
 c1.metric(
-    "Total Customers",
-    f"{total_customers:,}"
+    "Total Records",
+    f"{total_records:,}"
 )
 
 c2.metric(
-    "Churned Customers",
-    f"{churned_customers:,}"
+    "Positive Target Records",
+    f"{positive_count:,}"
 )
 
 c3.metric(
-    "Overall Churn Rate",
-    f"{overall_churn_rate:.2f}%"
+    "Overall Positive Rate",
+    f"{overall_positive_rate:.2f}%"
+)
+
+c4.metric(
+    "Analyzed Factors",
+    f"{total_factors:,}"
+)
+
+st.caption(
+    f"Target column: {target_column} | "
+    f"Positive class: {positive_label}"
 )
 
 st.divider()
 
 
 # =====================================
-# FILTER SECTION
+# FACTOR SELECTION
 # =====================================
 
 st.subheader("Factor Analysis")
@@ -192,8 +440,10 @@ factor_options = sorted(
 
 selected_factor = st.selectbox(
     "Select Customer Factor",
-    factor_options
+    factor_options,
+    key=f"factor_selector_{dataset_key}"
 )
+
 
 filtered = factors[
     factors["Factor"] == selected_factor
@@ -205,47 +455,56 @@ filtered = factors[
 
 if filtered.empty:
 
-    st.warning("No data available for this factor.")
+    st.warning(
+        "No data available for this factor."
+    )
 
     st.stop()
 
 
 # =====================================
-# FACTOR KPI SECTION
+# FACTOR KPIs
 # =====================================
 
 highest_category = filtered.iloc[0]
 
 lowest_category = filtered.iloc[-1]
 
-highest_rate = highest_category["Churn_Rate"]
+highest_rate = float(
+    highest_category["Churn_Rate"]
+)
 
-lowest_rate = lowest_category["Churn_Rate"]
+lowest_rate = float(
+    lowest_category["Churn_Rate"]
+)
 
-rate_difference = highest_rate - lowest_rate
+rate_difference = (
+    highest_rate - lowest_rate
+)
 
 analyzed_customers = filtered["Customers"].sum()
+
 
 col1, col2, col3, col4 = st.columns(4)
 
 col1.metric(
     "Categories",
-    f"{len(filtered)}"
+    f"{len(filtered):,}"
 )
 
 col2.metric(
-    "Customers Analyzed",
+    "Records Analyzed",
     f"{analyzed_customers:,.0f}"
 )
 
 col3.metric(
-    "Highest Churn Rate",
+    "Highest Positive Rate",
     f"{highest_rate:.2f}%",
     help=f"Category: {highest_category['Category']}"
 )
 
 col4.metric(
-    "Churn Rate Gap",
+    "Rate Difference",
     f"{rate_difference:.2f} percentage points"
 )
 
@@ -253,25 +512,27 @@ st.divider()
 
 
 # =====================================
-# CHURN RATE CHART
+# POSITIVE RATE CHART
 # =====================================
 
 st.subheader(
-    f"Churn Rate by {selected_factor}"
+    f"Positive Target Rate by {selected_factor}"
+)
+
+chart_data = filtered.sort_values(
+    "Churn_Rate",
+    ascending=True
 )
 
 fig = px.bar(
-    filtered.sort_values(
-        "Churn_Rate",
-        ascending=True
-    ),
+    chart_data,
     x="Churn_Rate",
     y="Category",
     orientation="h",
     text="Churn_Rate",
-    title=f"Historical Churn Rate by {selected_factor}",
+    title=f"Historical Positive Rate by {selected_factor}",
     labels={
-        "Churn_Rate": "Churn Rate (%)",
+        "Churn_Rate": "Positive Target Rate (%)",
         "Category": selected_factor
     },
     hover_data=[
@@ -295,7 +556,7 @@ fig.update_layout(
                 max(10, highest_rate * 1.2)
             )
         ],
-        title="Churn Rate (%)"
+        title="Positive Target Rate (%)"
     ),
     yaxis_title=selected_factor
 )
@@ -307,23 +568,28 @@ st.plotly_chart(
 
 
 # =====================================
-# CUSTOMER DISTRIBUTION
+# CATEGORY DISTRIBUTION
 # =====================================
 
-st.subheader("Customer Distribution")
+st.subheader(
+    "Record Distribution"
+)
 
 col1, col2 = st.columns(2)
 
 with col1:
 
     customer_fig = px.bar(
-        filtered,
+        filtered.sort_values(
+            "Customers",
+            ascending=False
+        ),
         x="Category",
         y="Customers",
         text="Customers",
-        title="Customers by Category",
+        title="Records by Category",
         labels={
-            "Customers": "Number of Customers",
+            "Customers": "Number of Records",
             "Category": selected_factor
         }
     )
@@ -345,7 +611,7 @@ with col2:
         names="Category",
         values="Customers",
         hole=0.55,
-        title="Customer Share by Category"
+        title="Record Share by Category"
     )
 
     distribution_fig.update_traces(
@@ -362,10 +628,12 @@ st.divider()
 
 
 # =====================================
-# DETAILED ANALYSIS
+# DETAILED FACTOR ANALYSIS
 # =====================================
 
-st.subheader("Detailed Factor Analysis")
+st.subheader(
+    "Detailed Factor Analysis"
+)
 
 display_df = filtered[
     [
@@ -377,7 +645,8 @@ display_df = filtered[
 ].copy()
 
 display_df["Retained"] = (
-    display_df["Customers"] - display_df["Churned"]
+    display_df["Customers"]
+    - display_df["Churned"]
 )
 
 display_df = display_df[
@@ -390,12 +659,20 @@ display_df = display_df[
     ]
 ]
 
+display_df = display_df.rename(
+    columns={
+        "Churned": "Positive Target Records",
+        "Retained": "Negative Target Records",
+        "Churn_Rate": "Positive Target Rate (%)"
+    }
+)
+
 st.dataframe(
     display_df.style.format({
         "Customers": "{:,.0f}",
-        "Churned": "{:,.0f}",
-        "Retained": "{:,.0f}",
-        "Churn_Rate": "{:.2f}%"
+        "Positive Target Records": "{:,.0f}",
+        "Negative Target Records": "{:,.0f}",
+        "Positive Target Rate (%)": "{:.2f}%"
     }),
     use_container_width=True,
     hide_index=True
@@ -408,39 +685,41 @@ st.dataframe(
 
 st.divider()
 
-st.subheader("💡 Business Insights")
+st.subheader(
+    "💡 Business Insights"
+)
 
 st.markdown(
     f"""
     **Selected Factor:** {selected_factor}
 
-    - Highest churn category: **{highest_category['Category']}**
-      with a churn rate of **{highest_rate:.2f}%**.
+    - Highest positive-target category: **{highest_category['Category']}**
+      with a rate of **{highest_rate:.2f}%**.
 
-    - Lowest churn category: **{lowest_category['Category']}**
-      with a churn rate of **{lowest_rate:.2f}%**.
+    - Lowest positive-target category: **{lowest_category['Category']}**
+      with a rate of **{lowest_rate:.2f}%**.
 
     - Difference between the highest and lowest category:
       **{rate_difference:.2f} percentage points**.
 
-    - Total customers included in this factor analysis:
+    - Total records included in this factor analysis:
       **{analyzed_customers:,.0f}**.
     """
 )
 
-if highest_rate > overall_churn_rate:
+
+if highest_rate > overall_positive_rate:
 
     st.warning(
-        "The highest-churn category has a churn rate "
-        "above the overall dataset churn rate. "
-        "It may deserve further investigation."
+        "The highest-rate category is above the overall "
+        "dataset positive rate. It may deserve further investigation."
     )
 
 else:
 
     st.info(
-        "The highest-churn category is not above "
-        "the overall dataset churn rate."
+        "The highest-rate category is not above "
+        "the overall dataset positive rate."
     )
 
 
@@ -450,7 +729,9 @@ else:
 
 st.divider()
 
-st.subheader("Export Analysis")
+st.subheader(
+    "Export Analysis"
+)
 
 csv_data = filtered.to_csv(
     index=False
@@ -459,7 +740,9 @@ csv_data = filtered.to_csv(
 st.download_button(
     label="📥 Download Factor Analysis CSV",
     data=csv_data,
-    file_name=f"ChurnWatch_{selected_factor.replace(' ', '_')}.csv",
+    file_name=(
+        f"ChurnWatch_{selected_factor.replace(' ', '_')}.csv"
+    ),
     mime="text/csv",
     use_container_width=True
 )
@@ -470,10 +753,10 @@ st.download_button(
 # =====================================
 
 st.info(
-    "Interpretation: These charts show descriptive "
-    "relationships between customer attributes and "
-    "historical churn. They do not establish causation "
-    "or represent machine-learning feature importance."
+    "Interpretation: These charts show descriptive relationships "
+    "between dataset attributes and the historical positive target "
+    "rate. They do not establish causation or represent "
+    "machine-learning feature importance."
 )
 
 
@@ -484,6 +767,5 @@ st.info(
 st.divider()
 
 st.caption(
-    "ChurnWatch | Customer Churn Intelligence | "
-    "Python • Streamlit • Pandas • Plotly • MySQL"
+    f"ChurnWatch | Factor Analysis | {dataset_name}"
 )

@@ -1,178 +1,773 @@
 
 import pandas as pd
-import os
 
 
-# Load cleaned dataset
-df = pd.read_csv("data/processed/cleaned_telco_churn.csv")
+# =====================================
+# HELPER FUNCTIONS
+# =====================================
+
+def normalize_label(value):
+
+    if pd.isna(value):
+        return None
+
+    return str(value).strip().casefold()
 
 
-print("\n========== BUSINESS INSIGHTS ==========")
+def safe_numeric(series):
+
+    return pd.to_numeric(
+        series,
+        errors="coerce"
+    )
 
 
-# 1. Overall Business Performance
-total_customers = len(df)
+def validate_dataframe(df):
 
-churned_customers = df[df["Churn"] == "Yes"]
-
-retained_customers = df[df["Churn"] == "No"]
-
-churn_rate = len(churned_customers) / total_customers * 100
-
-retention_rate = len(retained_customers) / total_customers * 100
-
-print("\n1. Overall Customer Performance")
-
-print("Total Customers:", total_customers)
-print("Churned Customers:", len(churned_customers))
-print("Retained Customers:", len(retained_customers))
-
-print(f"Churn Rate: {churn_rate:.2f}%")
-print(f"Retention Rate: {retention_rate:.2f}%")
+    return (
+        isinstance(df, pd.DataFrame)
+        and not df.empty
+    )
 
 
-# 2. Contract Analysis
-contract_analysis = pd.crosstab(
-    df["Contract"],
-    df["Churn"],
-    normalize="index"
-) * 100
+# =====================================
+# TARGET VALIDATION
+# =====================================
 
-highest_contract = contract_analysis["Yes"].idxmax()
+def calculate_target_metrics(
+    df,
+    target_column,
+    positive_label
+):
+    """
+    Calculate metrics for a confirmed binary target.
+    Invalid or missing target labels are excluded.
+    """
 
-highest_contract_rate = contract_analysis["Yes"].max()
+    if not validate_dataframe(df):
+        return None
 
-print("\n2. Contract Analysis")
+    if not target_column:
+        return None
 
-print(contract_analysis)
+    if target_column not in df.columns:
+        return None
 
-print(
-    f"\nInsight: {highest_contract} customers "
-    f"have the highest churn rate of "
-    f"{highest_contract_rate:.2f}%."
-)
+    if positive_label is None:
+        return None
 
+    target = df[target_column].map(
+        normalize_label
+    )
 
-# 3. Tenure Analysis
-tenure_analysis = df.groupby("Churn")["tenure"].mean()
+    valid_mask = target.notna()
 
-print("\n3. Customer Tenure Analysis")
+    valid_target = target.loc[
+        valid_mask
+    ]
 
-print(tenure_analysis)
+    classes = valid_target.unique()
 
-print(
-    "\nInsight: Average tenure of churned customers:",
-    round(tenure_analysis["Yes"], 2),
-    "months"
-)
+    if len(classes) != 2:
+        return None
 
-print(
-    "Average tenure of retained customers:",
-    round(tenure_analysis["No"], 2),
-    "months"
-)
+    positive_value = normalize_label(
+        positive_label
+    )
 
+    if positive_value not in classes:
+        return None
 
-# 4. Monthly Charges Analysis
-charges_analysis = df.groupby("Churn")["MonthlyCharges"].mean()
+    positive_mask = (
+        valid_target == positive_value
+    )
 
-print("\n4. Monthly Charges Analysis")
+    positive_count = int(
+        positive_mask.sum()
+    )
 
-print(charges_analysis)
+    total_labelled = len(valid_target)
 
-print(
-    "\nInsight: Average monthly charges of churned customers:",
-    round(charges_analysis["Yes"], 2)
-)
+    negative_count = (
+        total_labelled - positive_count
+    )
 
-print(
-    "Average monthly charges of retained customers:",
-    round(charges_analysis["No"], 2)
-)
-
-
-# 5. Payment Method Analysis
-payment_analysis = pd.crosstab(
-    df["PaymentMethod"],
-    df["Churn"],
-    normalize="index"
-) * 100
-
-highest_payment = payment_analysis["Yes"].idxmax()
-
-print("\n5. Payment Method Analysis")
-
-print(payment_analysis)
-
-print(
-    "\nInsight: Customers using",
-    highest_payment,
-    "have the highest churn rate."
-)
+    return {
+        "total_labelled": total_labelled,
+        "positive_count": positive_count,
+        "negative_count": negative_count,
+        "positive_rate": (
+            positive_count / total_labelled * 100
+        ),
+        "negative_rate": (
+            negative_count / total_labelled * 100
+        ),
+        "valid_mask": valid_mask,
+        "positive_mask": positive_mask
+    }
 
 
-# 6. Internet Service Analysis
-internet_analysis = pd.crosstab(
-    df["InternetService"],
-    df["Churn"],
-    normalize="index"
-) * 100
+# =====================================
+# OVERALL BUSINESS PERFORMANCE
+# =====================================
 
-highest_internet = internet_analysis["Yes"].idxmax()
+def calculate_overall_performance(df):
 
-print("\n6. Internet Service Analysis")
+    if not validate_dataframe(df):
+        return {}
 
-print(internet_analysis)
+    total_records = len(df)
 
-print(
-    "\nInsight: Customers using",
-    highest_internet,
-    "have the highest churn rate."
-)
+    missing_cells = int(
+        df.isna().sum().sum()
+    )
+
+    total_cells = (
+        len(df) * len(df.columns)
+    )
+
+    completeness = (
+        (1 - missing_cells / total_cells) * 100
+        if total_cells
+        else 0
+    )
+
+    return {
+        "total_records": total_records,
+        "total_columns": len(df.columns),
+        "missing_cells": missing_cells,
+        "completeness": round(completeness, 2),
+        "duplicate_records": int(
+            df.duplicated().sum()
+        )
+    }
 
 
-# 7. Revenue Risk
-revenue_risk = churned_customers["MonthlyCharges"].sum()
+# =====================================
+# CATEGORY ANALYSIS
+# =====================================
 
-print("\n7. Revenue Risk Analysis")
+def calculate_category_analysis(
+    df,
+    category_column,
+    target_column=None,
+    positive_label=None
+):
+    """
+    Analyze records by a categorical column.
 
-print(
-    f"Estimated Monthly Revenue at Risk: "
-    f"${revenue_risk:,.2f}"
-)
+    Without target:
+        Calculate category counts and record share.
+
+    With valid binary target:
+        Calculate positive and negative group metrics.
+    """
+
+    if not validate_dataframe(df):
+        return pd.DataFrame()
+
+    if not category_column:
+        return pd.DataFrame()
+
+    if category_column not in df.columns:
+        return pd.DataFrame()
+
+    data = df.copy()
+
+    if target_column:
+
+        target_metrics = calculate_target_metrics(
+            data,
+            target_column,
+            positive_label
+        )
+
+        if target_metrics is None:
+            return pd.DataFrame()
+
+        normalized_target = data[target_column].map(
+            normalize_label
+        )
+
+        valid_target = normalized_target.notna()
+
+        data = data.loc[
+            valid_target
+        ].copy()
+
+        data["_positive_flag"] = (
+            normalized_target.loc[valid_target]
+            == normalize_label(positive_label)
+        ).astype(int)
+
+        result = (
+            data.groupby(
+                category_column,
+                dropna=False,
+                observed=False
+            )
+            .agg(
+                Records=("_positive_flag", "count"),
+                Positive_Records=("_positive_flag", "sum"),
+                Positive_Rate=("_positive_flag", "mean")
+            )
+            .reset_index()
+        )
+
+        result["Positive_Rate"] *= 100
+
+        result = result.rename(
+            columns={
+                category_column: "Category"
+            }
+        )
+
+        result["Negative_Records"] = (
+            result["Records"]
+            - result["Positive_Records"]
+        )
+
+        return result[
+            [
+                "Category",
+                "Records",
+                "Positive_Records",
+                "Negative_Records",
+                "Positive_Rate"
+            ]
+        ].sort_values(
+            "Positive_Rate",
+            ascending=False
+        )
+
+    # General category analysis without target
+
+    result = (
+        data.groupby(
+            category_column,
+            dropna=False,
+            observed=False
+        )
+        .size()
+        .reset_index(name="Records")
+    )
+
+    result = result.rename(
+        columns={
+            category_column: "Category"
+        }
+    )
+
+    result["Record_Share"] = (
+        result["Records"] / len(data) * 100
+    )
+
+    return result.sort_values(
+        "Records",
+        ascending=False
+    )
 
 
-# 8. Business Recommendations
-print("\n========== BUSINESS RECOMMENDATIONS ==========")
+# =====================================
+# NUMERIC ANALYSIS
+# =====================================
 
-print("\n1. Contract Strategy:")
-print(
-    f"Focus retention campaigns on "
-    f"{highest_contract} customers."
-)
+def calculate_numeric_analysis(
+    df,
+    numeric_column,
+    target_column=None,
+    positive_label=None
+):
+    """
+    Calculate numeric statistics.
 
-print("\n2. Customer Retention:")
-print(
-    "Provide onboarding support and engagement "
-    "programs to newer customers."
-)
+    If a valid target exists, compare numeric values
+    across positive and negative target groups.
+    """
 
-print("\n3. Pricing Strategy:")
-print(
-    "Review pricing and service value for customers "
-    "with relatively high monthly charges."
-)
+    if not validate_dataframe(df):
+        return {}
 
-print("\n4. Payment Strategy:")
-print(
-    f"Investigate payment-related friction among "
-    f"{highest_payment} users."
-)
+    if not numeric_column:
+        return {}
 
-print("\n5. Internet Service Strategy:")
-print(
-    f"Investigate service quality and customer "
-    f"experience for {highest_internet} users."
-)
+    if numeric_column not in df.columns:
+        return {}
 
-print("\n========== ANALYSIS COMPLETED ==========")
+    values = safe_numeric(
+        df[numeric_column]
+    )
+
+    valid_values = values.dropna()
+
+    if valid_values.empty:
+        return {}
+
+    result = {
+        "column": numeric_column,
+        "valid_records": len(valid_values),
+        "missing_or_invalid": int(
+            values.isna().sum()
+        ),
+        "average": float(
+            valid_values.mean()
+        ),
+        "median": float(
+            valid_values.median()
+        ),
+        "minimum": float(
+            valid_values.min()
+        ),
+        "maximum": float(
+            valid_values.max()
+        )
+    }
+
+    target_metrics = (
+        calculate_target_metrics(
+            df,
+            target_column,
+            positive_label
+        )
+        if target_column
+        else None
+    )
+
+    if target_metrics is not None:
+
+        normalized_target = df[target_column].map(
+            normalize_label
+        )
+
+        positive_value = normalize_label(
+            positive_label
+        )
+
+        positive_values = values.loc[
+            normalized_target == positive_value
+        ].dropna()
+
+        negative_values = values.loc[
+            normalized_target.notna()
+            & (normalized_target != positive_value)
+        ].dropna()
+
+        result["positive_average"] = (
+            float(positive_values.mean())
+            if not positive_values.empty
+            else None
+        )
+
+        result["negative_average"] = (
+            float(negative_values.mean())
+            if not negative_values.empty
+            else None
+        )
+
+        result["positive_records"] = len(
+            positive_values
+        )
+
+        result["negative_records"] = len(
+            negative_values
+        )
+
+    return result
+
+
+# =====================================
+# FINANCIAL ANALYSIS
+# =====================================
+
+def calculate_financial_analysis(
+    df,
+    financial_column,
+    target_column=None,
+    positive_label=None
+):
+    """
+    Calculate financial summaries only when a financial
+    column has been explicitly mapped.
+
+    Positive group values represent historical observations,
+    not predicted future revenue loss.
+    """
+
+    if not validate_dataframe(df):
+        return {}
+
+    if not financial_column:
+        return {}
+
+    if financial_column not in df.columns:
+        return {}
+
+    values = safe_numeric(
+        df[financial_column]
+    )
+
+    valid_values = values.dropna()
+
+    if valid_values.empty:
+        return {}
+
+    result = {
+        "column": financial_column,
+        "valid_records": len(valid_values),
+        "total_value": float(
+            valid_values.sum()
+        ),
+        "average_value": float(
+            valid_values.mean()
+        ),
+        "median_value": float(
+            valid_values.median()
+        )
+    }
+
+    target_metrics = (
+        calculate_target_metrics(
+            df,
+            target_column,
+            positive_label
+        )
+        if target_column
+        else None
+    )
+
+    if target_metrics is not None:
+
+        normalized_target = df[target_column].map(
+            normalize_label
+        )
+
+        positive_value = normalize_label(
+            positive_label
+        )
+
+        positive_mask = (
+            normalized_target == positive_value
+        )
+
+        positive_financial_values = values.loc[
+            positive_mask
+        ].dropna()
+
+        result["positive_group_value"] = float(
+            positive_financial_values.sum()
+        )
+
+        result["positive_group_average"] = (
+            float(positive_financial_values.mean())
+            if not positive_financial_values.empty
+            else None
+        )
+
+        result["positive_group_records"] = len(
+            positive_financial_values
+        )
+
+        result["interpretation"] = (
+            "Historical financial value associated with "
+            "the positive target group. This is not a "
+            "forecast of future revenue loss."
+        )
+
+    return result
+
+
+# =====================================
+# BUSINESS RECOMMENDATIONS
+# =====================================
+
+def generate_business_recommendations(
+    df,
+    config=None
+):
+    """
+    Generate general and target-aware recommendations.
+    """
+
+    if not validate_dataframe(df):
+        return []
+
+    config = config or {}
+
+    recommendations = []
+
+    missing_count = int(
+        df.isna().sum().sum()
+    )
+
+    if missing_count > 0:
+
+        recommendations.append(
+            f"Review the {missing_count:,} missing data cells "
+            "in important business columns."
+        )
+
+    duplicate_count = int(
+        df.duplicated().sum()
+    )
+
+    if duplicate_count > 0:
+
+        recommendations.append(
+            f"Investigate {duplicate_count:,} exact duplicate "
+            "records before deciding whether they should be removed."
+        )
+
+    numeric_columns = df.select_dtypes(
+        include="number"
+    ).columns.tolist()
+
+    if numeric_columns:
+
+        recommendations.append(
+            "Monitor important numeric indicators and investigate "
+            "unusual values or changes over time."
+        )
+
+    categorical_columns = df.select_dtypes(
+        include=["object", "category", "bool"]
+    ).columns.tolist()
+
+    if categorical_columns:
+
+        recommendations.append(
+            "Compare business performance across important "
+            "customer or record categories."
+        )
+
+    target_column = config.get(
+        "target_column"
+    )
+
+    positive_label = config.get(
+        "positive_label"
+    )
+
+    if config.get("has_churn_target", False):
+
+        target_metrics = calculate_target_metrics(
+            df,
+            target_column,
+            positive_label
+        )
+
+        if target_metrics:
+
+            positive_rate = target_metrics[
+                "positive_rate"
+            ]
+
+            recommendations.append(
+                f"Monitor the historical positive-target rate "
+                f"of {positive_rate:.2f}% and investigate "
+                "important segments with elevated rates."
+            )
+
+            recommendations.append(
+                "Use model evaluation and additional business "
+                "evidence before making customer-level decisions."
+            )
+
+    if not recommendations:
+
+        recommendations.append(
+            "Continue collecting reliable data and monitor "
+            "important business indicators regularly."
+        )
+
+    return recommendations
+
+
+# =====================================
+# COMPLETE BUSINESS INSIGHTS
+# =====================================
+
+def generate_business_insights(
+    df,
+    config=None
+):
+    """
+    Main reusable business insights function.
+
+    Returns general analytics, optional target analytics,
+    category analysis, numeric analysis, financial analysis,
+    duration analysis and recommendations.
+    """
+
+    if not isinstance(df, pd.DataFrame):
+        raise ValueError(
+            "A valid pandas DataFrame is required."
+        )
+
+    if df.empty:
+        raise ValueError(
+            "The active dataset is empty."
+        )
+
+    config = config or {}
+
+    target_column = config.get(
+        "target_column"
+    )
+
+    positive_label = config.get(
+        "positive_label"
+    )
+
+    financial_column = config.get(
+        "financial_column"
+    )
+
+    duration_column = config.get(
+        "duration_column"
+    )
+
+    category_column = config.get(
+        "category_column"
+    )
+
+    excluded_columns = {
+        target_column,
+        config.get("id_column"),
+        "_churn_flag",
+        "_churn_status",
+        "_positive_flag",
+        "_model_target"
+    }
+
+    # Validate target configuration using actual data.
+
+    has_target = (
+        config.get("has_churn_target", False)
+        and calculate_target_metrics(
+            df,
+            target_column,
+            positive_label
+        ) is not None
+    )
+
+    # General metrics
+
+    overall = calculate_overall_performance(
+        df
+    )
+
+    # Target metrics
+
+    target_metrics = (
+        calculate_target_metrics(
+            df,
+            target_column,
+            positive_label
+        )
+        if has_target
+        else None
+    )
+
+    # Category analysis
+
+    category_analysis = {}
+
+    categorical_columns = df.select_dtypes(
+        include=["object", "category", "bool"]
+    ).columns.tolist()
+
+    if (
+        category_column
+        and category_column in df.columns
+        and category_column not in categorical_columns
+    ):
+        categorical_columns.insert(
+            0,
+            category_column
+        )
+
+    categorical_columns = list(
+        dict.fromkeys(categorical_columns)
+    )
+
+    for column in categorical_columns:
+
+        if column in excluded_columns:
+            continue
+
+        category_analysis[column] = (
+            calculate_category_analysis(
+                df,
+                column,
+                target_column if has_target else None,
+                positive_label if has_target else None
+            )
+        )
+
+    # Numeric analysis
+
+    numeric_analysis = {}
+
+    numeric_columns = df.select_dtypes(
+        include="number"
+    ).columns.tolist()
+
+    for column in numeric_columns:
+
+        if column in excluded_columns:
+            continue
+
+        numeric_analysis[column] = (
+            calculate_numeric_analysis(
+                df,
+                column,
+                target_column if has_target else None,
+                positive_label if has_target else None
+            )
+        )
+
+    # Financial analysis
+
+    financial_analysis = (
+        calculate_financial_analysis(
+            df,
+            financial_column,
+            target_column if has_target else None,
+            positive_label if has_target else None
+        )
+        if financial_column
+        else {}
+    )
+
+    # Duration analysis
+
+    duration_analysis = (
+        calculate_numeric_analysis(
+            df,
+            duration_column,
+            target_column if has_target else None,
+            positive_label if has_target else None
+        )
+        if duration_column
+        else {}
+    )
+
+    # Recommendations
+
+    recommendations = generate_business_recommendations(
+        df,
+        {
+            **config,
+            "has_churn_target": has_target
+        }
+    )
+
+    return {
+        "overall": overall,
+        "target_metrics": target_metrics,
+        "category_analysis": category_analysis,
+        "numeric_analysis": numeric_analysis,
+        "financial_analysis": financial_analysis,
+        "duration_analysis": duration_analysis,
+        "recommendations": recommendations
+    }
